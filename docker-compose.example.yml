@@ -22,7 +22,7 @@ services:
     # --- Ports ---
     ports:
       - "2222:22"           # SSH access from external devices
-      - "8000-8099:8000-8099"  # Web app serving range
+      - "8025-8050:8025-8050"  # Web app serving range
 
     # --- Volumes ---
     volumes:

@@ -28,7 +28,7 @@ A single **custom Docker container** running in WSL2 with NVIDIA GPU passthrough
 │  │  │   ├── ✅ HTTPS outbound (443)           │  │  │
 │  │  │   ├── ✅ Ollama LAN host (11434)        │  │  │
 │  │  │   ├── ✅ SSH inbound (2222)             │  │  │
-│  │  │   ├── ✅ Web app ports (8000-8099)      │  │  │
+│  │  │   ├── ✅ Web app ports (8025-8050)      │  │  │
 │  │  │   └── ❌ Everything else denied         │  │  │
 │  │  │                                         │  │  │
 │  │  │   GPU: NVIDIA runtime passthrough       │  │  │
@@ -56,7 +56,7 @@ Multi-stage build borrowing patterns from [cabinlab/claude-code-sdk-docker](http
 
 - NVIDIA runtime + GPU device reservation
 - Volume mounts: workspace (read/write), Claude config, SSH authorized_keys, GitHub credentials
-- Port mappings: `2222:22` (SSH), `8000-8099` (web apps)
+- Port mappings: `2222:22` (SSH), `8025-8050` (web apps)
 - `cap_drop: ALL` with selective `cap_add` (see Security Hardening)
 - `env_file` for agent API keys (`config/.env`)
 - Restart policy: `unless-stopped`

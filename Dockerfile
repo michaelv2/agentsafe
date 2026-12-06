@@ -117,7 +117,7 @@ RUN chmod +x /entrypoint.sh
 WORKDIR /workspace
 
 EXPOSE 22
-EXPOSE 8000-8099
+EXPOSE 8025-8050
 
 ENTRYPOINT ["tini", "--", "/entrypoint.sh"]
 CMD ["claude"]

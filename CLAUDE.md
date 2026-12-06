@@ -69,7 +69,7 @@ WSL2 Host
 | File | Purpose |
 |---|---|
 | `Dockerfile` | Multi-stage build: builder (`node:22-slim`) + runtime (`nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` with Node.js 22 via NodeSource). Installs Claude CLI, Python venv, sshd, iptables, tini. CUDA runtime + cuDNN 9 available for GPU workloads |
-| `docker-compose.yml` | Production config: GPU runtime, port mappings (2222→22, 8000-8099), volume mounts, env, capabilities |
+| `docker-compose.yml` | Production config: GPU runtime, port mappings (2222→22, 8025-8050), volume mounts, env, capabilities |
 | `entrypoint.sh` | Container init: credential setup, git config, iptables rules, sshd start, privilege drop |
 | `scripts/setup-host.sh` | Host one-time setup: NVIDIA toolkit install, directory/placeholder creation |
 | `scripts/start.sh` | Daily launcher: pre-flight config checks, auto-build, compose up, sshd readiness wait |
