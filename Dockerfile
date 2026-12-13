@@ -24,8 +24,10 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/c
 FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 
 ARG CLAUDE_USER=claude
-ARG CLAUDE_UID=1001
-ARG CLAUDE_GID=1001
+# Fallback only: scripts pass the host UID/GID. 1000 matches the compose default
+# and the first user on most Linux/WSL hosts, so a bare `docker build` still works.
+ARG CLAUDE_UID=1000
+ARG CLAUDE_GID=1000
 
 # Node.js 22 via NodeSource (replaces node:22-slim base)
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \

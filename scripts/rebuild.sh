@@ -2,4 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Build with the host UID/GID so bind-mounted data/ folders stay writable
+export CLAUDE_UID="$(id -u)"
+export CLAUDE_GID="$(id -g)"
+
 docker compose down && docker compose build && docker compose up -d

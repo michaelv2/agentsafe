@@ -20,7 +20,7 @@ docker compose down                 # stop container
 bash scripts/shell.sh               # shell inside container as claude user
 bash scripts/claude.sh --help       # run Claude CLI in container
 bash scripts/codex.sh --help        # run Codex CLI in container
-docker build -t agentsafe:latest .  # rebuild image explicitly
+docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .  # rebuild image explicitly
 ```
 
 ## Coding Style & Naming Conventions
@@ -36,7 +36,7 @@ There is no formal unit test suite yet; use fast validation plus runtime smoke c
 ```bash
 bash -n entrypoint.sh scripts/*.sh
 docker compose -f docker-compose.yml config >/dev/null
-docker build -t agentsafe:latest .
+docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .
 docker exec agentsafe pgrep sshd
 docker exec -u claude agentsafe codex --version
 ```

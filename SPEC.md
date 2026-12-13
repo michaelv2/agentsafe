@@ -168,7 +168,7 @@ agentsafe/
 
 1. **Install NVIDIA Container Toolkit** in WSL2 (`scripts/setup-host.sh`)
 2. **Create GitHub machine user** account, generate fine-grained PAT scoped to needed repos
-3. **Build the Docker image:** `docker build -t agentsafe .`
+3. **Build the Docker image:** `docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .`
 4. **Run `claude /login`** on host, then copy `~/.claude/.credentials.json` to `config/.credentials.json`
 5. **Codex auth:** Run `scripts/codex.sh login --device-auth` (or set `OPENAI_API_KEY` in `config/.env`)
 6. **Save GitHub PAT** to `config/git-credentials`

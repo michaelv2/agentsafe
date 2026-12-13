@@ -179,6 +179,6 @@ echo "  1. Copy Claude credentials:   cp ~/.claude/.credentials.json ${CONFIG_DI
 echo "  2. Add GitHub PAT to:         ${CONFIG_DIR}/git-credentials"
 echo "  3. Add SSH public key to:     ${CONFIG_DIR}/authorized_keys"
 echo "  4. Review Codex defaults:     ${CONFIG_DIR}/codex-config.toml"
-echo "  5. Build the image:           docker build -t agentsafe ${PROJECT_DIR}"
+echo "  5. Build the image:           docker build --build-arg CLAUDE_UID=$(id -u) --build-arg CLAUDE_GID=$(id -g) -t agentsafe:latest ${PROJECT_DIR}"
 echo "  6. Launch:                    docker compose -f ${PROJECT_DIR}/docker-compose.yml up -d"
 echo ""
