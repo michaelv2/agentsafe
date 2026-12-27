@@ -1,21 +1,75 @@
 # Vibe inside AgentSafe. scripts/vibe.sh copies this to data/vibe/config.toml on first run;
-# edit that copy afterwards (data/ is gitignored).
+# edit that copy afterwards (data/ is gitignored). Keep this template in sync with the live
+# data/vibe/config.toml; the only expected differences are session-local tweaks (log_level,
+# enable_update_checks).
 #
 # The container is the boundary (one project, no secrets but Vibe's own key, no LAN), so Vibe
 # approves its own tool calls instead of prompting. For a classifier that prompts only on risky
 # calls, use default_agent = "smart-approve" instead.
 #
-# Model aliases match the host's ~/.vibe/config.toml: the host's custom agents (~/.vibe/agents,
-# mounted read-only) pick their model by alias, so a rename on one side breaks them on the other.
-active_model = "mistral4"
+# Model aliases must match the host's ~/.vibe/config.toml: the host's custom agents
+# (~/.vibe/agents, mounted read-only) pick their model by alias, so a rename on one side
+# breaks them on the other. data/vibe/config.toml is the source of truth: after an alias
+# change here, mirror it in the host config too (host-side runs load the same agents).
+# Agents currently reference: mistral4, qwen-local, deepseek-flash, glm-flash, glm-5-3.
+active_model = "glm-5-3"
 default_agent = "auto-approve"
 enable_telemetry = false
-enable_update_checks = false
+enable_update_checks = false   # the image pins mistral-vibe; the container can't self-update
 enable_auto_update = false
+theme = "auto"
+api_stream_idle_timeout = 120
 
-# llm-server's Ollama (reachable from the container on port 11434 only), for the "coder" subagent
-providers = [
-    { name = "lan", api_base = "http://llm-server:11434/v1", api_key_env_var = "" },
+[[providers]]
+name = "lan"
+api_base = "http://llm-server:11434/v1"
+api_key_env_var = ""
+backend = "generic"
+
+[[providers]]
+name = "mistral"
+api_base = "https://api.mistral.ai/v1"
+api_key_env_var = "MISTRAL_API_KEY"
+backend = "mistral"
+
+[[providers]]
+name = "mistral-studio"
+api_base = "https://api.mistral.ai/v1"
+api_key_env_var = "MISTRAL_STUDIO_API_KEY"
+backend = "mistral"
+
+# Defense in depth on top of vibe.sh's empty-file mounts: env files stay unreadable and uneditable
+[tools.read_file]
+denylist = [
+    "**/.env",
+    "**/.env.*",
+    "**/.env~",
+    "**/.envrc",
+    "**/.envrc.*",
+    "**/.bashrc_env",
+    "**/.bashrc_env~",
+]
+
+[tools.write_file]
+denylist = [
+    "**/.env",
+    "**/.env.*",
+    "**/.env~",
+    "**/.envrc",
+    "**/.envrc.*",
+    "**/.bashrc_env",
+    "**/.bashrc_env~",
+]
+
+[tools.edit]
+denylist = [
+    "**/.env",
+    "**/.env.*",
+    "**/.env~",
+    "**/.envrc",
+    "**/.envrc.*",
+    "**/.bashrc_env",
+    "**/.bashrc_env~",
 ]
 
 [[models]]
@@ -30,30 +84,56 @@ output_price = 2.1
 cached_input_price = 0.07
 
 [[models]]
-name = "mistral-medium-3.5"
-provider = "mistral"
-alias = "mistral3.5"
-thinking = "high"
-
-# Third-party models served by Mistral, for the llm-council agents
-[[models]]
-name = "deepseek-v4-1-flash-1017"
-provider = "mistral"
-alias = "deepseek-flash"
-
-[[models]]
-name = "zai-glm-5-3-flash"
-provider = "mistral"
-alias = "glm-flash"
-
-[[models]]
-name = "zai-glm-5-3"
-provider = "mistral"
-alias = "glm"
-
-[[models]]
 name = "qwen3.8:27b-128k"
 provider = "lan"
 alias = "qwen-local"
 max_context_length = 131072
 thinking = "high"
+
+[[models]]
+name = "deepseek-v4-1-flash-1017"
+provider = "mistral"
+alias = "deepseek-flash"
+thinking = "max"
+max_context_length = 1048576
+auto_compact_threshold = 838860
+
+[[models]]
+name = "zai-glm-5-3-flash"
+provider = "mistral"
+alias = "glm-flash"
+thinking = "high"
+
+[[models]]
+name = "zai-glm-5-3"
+provider = "mistral"
+alias = "glm-5-3"
+max_context_length = 1048576
+auto_compact_threshold = 838860
+thinking = "max"
+
+[[models]]
+name = "zai-glm-5-4"
+provider = "mistral-studio"
+alias = "glm-5-4"
+max_context_length = 1048576
+auto_compact_threshold = 838860
+thinking = "low"
+
+[[models]]
+name = "mistral-5-flash"
+provider = "mistral"
+alias = "mistral5-flash"
+max_context_length = 1048576
+auto_compact_threshold = 838860
+thinking = "max"
+temperature = 1.0
+
+[[models]]
+name = "mistral-5-nano"
+provider = "mistral"
+alias = "mistral5-nano"
+max_context_length = 1048576
+auto_compact_threshold = 838860
+thinking = "high"
+temperature = 1.0
