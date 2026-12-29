@@ -27,8 +27,14 @@
 # (source .venv/bin/activate, dotenv, PATH_add) are host-only and ignored. The file itself appears
 # empty inside the container, but Vibe can see every loaded value with `env`.
 #
-# Vibe's state lives in data/vibe (config.toml, .env with the key, sessions). AGENTS.md there is
-# rebuilt on every run from ~/.vibe/AGENTS.md plus vibe/AGENTS.container.md, so edit those instead.
+# Vibe's config is a copy of your host ~/.vibe/config.toml, made at every launch, so the host file
+# is the one to edit and the two can't drift apart for long. A change made inside the container
+# (/model, /config, an edit to the file) lasts until the next launch, which replaces the file. The
+# settings that differ in the container (auto-approve, updates and telemetry off, the denylists that
+# keep Vibe's file tools away from env files) are VIBE_* variables in docker-compose.yml.
+#
+# Vibe's state lives in data/vibe (.env with the key, sessions). AGENTS.md there is rebuilt on every
+# run from ~/.vibe/AGENTS.md plus vibe/AGENTS.container.md, so edit those instead.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -49,10 +55,16 @@ if [[ ${#PROJECTS[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# Vibe's home: created private on first run, seeded with the container config
+# Vibe's home: created private on first run. Its config.toml is a fresh copy of the host's on every
+# run, so edit ~/.vibe/config.toml on the host; changes saved inside the container are replaced.
+if [[ ! -f "$HOME/.vibe/config.toml" ]]; then
+    echo "Error: no ~/.vibe/config.toml on the host. The container runs on a copy of that file;" >&2
+    echo "create it on the host (Vibe writes it when you save a setting there) and relaunch." >&2
+    exit 1
+fi
 mkdir -p -m 700 data/vibe
 mkdir -p data/venvs
-[[ -f data/vibe/config.toml ]] || cp vibe/config.toml data/vibe/config.toml
+cp "$HOME/.vibe/config.toml" data/vibe/config.toml
 { cat "$HOME/.vibe/AGENTS.md" 2>/dev/null || true; cat vibe/AGENTS.container.md; } > data/vibe/AGENTS.md
 
 # --shell: a bash shell with exactly the mounts and hiding a session gets, to see what it can see
