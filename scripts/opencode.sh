@@ -136,6 +136,7 @@ done < <(find "$ROOT" \
     \( -name node_modules -o -name .git -o -name __pycache__ -o -name .mypy_cache \
        -o -name '.venv*' -o -name venv -o -name '*-venv' \) -prune \
     -o -type f \( -name .env -o \( -name '.env.*' ! -name .env.example \) -o -name .envrc -o -name .netrc \
+       -o -name .bashrc_env -o -name '.bashrc_env~' \
        -o -name '*.pem' -o -name '*.key' -o -name '*credentials*.json' -o -name git-credentials \
        -o -name .git-credentials -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name 'id_ecdsa*' \) \
     -print0 2>/dev/null)

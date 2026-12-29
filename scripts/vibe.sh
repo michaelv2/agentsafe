@@ -30,8 +30,9 @@
 # Vibe's config is a copy of your host ~/.vibe/config.toml, made at every launch, so the host file
 # is the one to edit and the two can't drift apart for long. A change made inside the container
 # (/model, /config, an edit to the file) lasts until the next launch, which replaces the file. The
-# settings that differ in the container (auto-approve, updates and telemetry off, the denylists that
-# keep Vibe's file tools away from env files) are VIBE_* variables in docker-compose.yml.
+# settings that differ in the container (auto-approve, tool permissions enforced, updates and
+# telemetry off) are VIBE_* variables in docker-compose.yml; the tool denylists stay in the
+# copied config.toml, and the empty-file mounts below hide secret files from every tool.
 #
 # Vibe's state lives in data/vibe (.env with the key, sessions). AGENTS.md there is rebuilt on every
 # run from ~/.vibe/AGENTS.md plus vibe/AGENTS.container.md, so edit those instead.
@@ -65,6 +66,39 @@ fi
 mkdir -p -m 700 data/vibe
 mkdir -p data/venvs
 cp "$HOME/.vibe/config.toml" data/vibe/config.toml
+chmod 600 data/vibe/config.toml   # match the host file: a fresh cp would leave it world-readable
+
+# Fail closed if the host config lost the env-file denylists: the container relies on the
+# copied config for them (the empty-file mounts below are the other layer, but only cover
+# ~/projects). To drop the denylists deliberately, remove this check — that makes the
+# decision explicit instead of silent.
+python3 - data/vibe/config.toml <<'PYEOF'
+import sys
+import tomllib
+
+ENV_FILE_PATTERNS = (
+    "**/.env", "**/.env.*", "**/.env~",
+    "**/.envrc", "**/.envrc.*",
+    "**/.bashrc_env", "**/.bashrc_env~",
+)
+with open(sys.argv[1], "rb") as f:
+    tools = tomllib.load(f).get("tools", {})
+problems = []
+for tool in ("read_file", "write_file", "edit"):
+    denylist = (tools.get(tool) or {}).get("denylist") or []
+    missing = [p for p in ENV_FILE_PATTERNS if p not in denylist]
+    if missing:
+        problems.append(f"tools.{tool} denylist missing: {', '.join(missing)}")
+if problems:
+    print("Error: the copied config.toml no longer denies env files; the container relies on"
+          " this (the empty-file mounts only cover ~/projects).", file=sys.stderr)
+    for p in problems:
+        print(f"  {p}", file=sys.stderr)
+    print("Restore the denylists in ~/.vibe/config.toml on the host, or remove this check in"
+          " scripts/vibe.sh to drop them intentionally.", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+
 { cat "$HOME/.vibe/AGENTS.md" 2>/dev/null || true; cat vibe/AGENTS.container.md; } > data/vibe/AGENTS.md
 
 # --shell: a bash shell with exactly the mounts and hiding a session gets, to see what it can see
@@ -121,6 +155,7 @@ done < <(find "$ROOT" \
     \( -name node_modules -o -name .git -o -name __pycache__ -o -name .mypy_cache \
        -o -name '.venv*' -o -name venv -o -name '*-venv' \) -prune \
     -o -type f \( -name .env -o \( -name '.env.*' ! -name .env.example \) -o -name .envrc -o -name .netrc \
+       -o -name .bashrc_env -o -name '.bashrc_env~' \
        -o -name '*.pem' -o -name '*.key' -o -name '*credentials*.json' -o -name git-credentials \
        -o -name .git-credentials -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name 'id_ecdsa*' \) \
     -print0 2>/dev/null)

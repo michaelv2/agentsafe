@@ -153,13 +153,12 @@ services:
       # Settings that differ in the container, layered over the config.toml copy that vibe.sh
       # makes from the host's ~/.vibe/config.toml at every launch
       - VIBE_DEFAULT_AGENT=auto-approve   # the container is the boundary: Vibe approves its own tool calls
+      - VIBE_BYPASS_TOOL_PERMISSIONS=false   # never inherit a host bypass: tool permissions stay enforced
       - VIBE_ENABLE_UPDATE_CHECKS=false   # the image pins mistral-vibe; the container can't self-update
       - VIBE_ENABLE_AUTO_UPDATE=false
       - VIBE_ENABLE_TELEMETRY=false
-      # Defense in depth on top of vibe.sh's empty-file mounts: env files stay unreadable and uneditable
-      - 'VIBE_TOOLS__READ_FILE__DENYLIST=["**/.env", "**/.env.*", "**/.env~", "**/.envrc", "**/.envrc.*", "**/.bashrc_env", "**/.bashrc_env~"]'
-      - 'VIBE_TOOLS__WRITE_FILE__DENYLIST=["**/.env", "**/.env.*", "**/.env~", "**/.envrc", "**/.envrc.*", "**/.bashrc_env", "**/.bashrc_env~"]'
-      - 'VIBE_TOOLS__EDIT__DENYLIST=["**/.env", "**/.env.*", "**/.env~", "**/.envrc", "**/.envrc.*", "**/.bashrc_env", "**/.bashrc_env~"]'
+      # The tool denylists come from the copied config.toml; the empty-file mounts in vibe.sh
+      # hide secret files from every tool, including bash
       # llm-server's Ollama is the one LAN address allowed (port 11434), for local subagents
       - OLLAMA_HOSTS=   # e.g. 192.168.1.50
       - GIT_TERMINAL_PROMPT=0   # a push fails at once instead of waiting for a login
