@@ -53,6 +53,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# OpenCode CLI (scripts/opencode.sh) — standalone binary from the GitHub release,
+# pinned like CLAUDE_CODE_VERSION/CODEX_VERSION; bump deliberately. The tarball's
+# internal layout is not assumed: find the `opencode` binary wherever it lands.
+ARG OPENCODE_VERSION=2.4.5
+RUN curl -fsSL -o /tmp/opencode.tar.gz \
+        "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+    && curl -fsSL -o /tmp/SHA256SUMS \
+        "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/SHA256SUMS" \
+    && [ "$(grep 'opencode-linux-x64.tar.gz$' /tmp/SHA256SUMS | awk '{print $1}')" = \
+         "$(sha256sum /tmp/opencode.tar.gz | awk '{print $1}')" ] \
+    && mkdir -p /tmp/opencode-extract \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract \
+    && install -m 755 "$(find /tmp/opencode-extract -type f -name opencode | head -n 1)" /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tar.gz /tmp/SHA256SUMS /tmp/opencode-extract
+
 # Mistral Vibe CLI (scripts/vibe.sh), in its own venv, every dependency pinned to the audited set
 COPY vibe/constraints.txt /opt/vibe-constraints.txt
 RUN /usr/bin/python3 -m venv /opt/vibe \

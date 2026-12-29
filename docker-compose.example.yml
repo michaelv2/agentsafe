@@ -180,3 +180,58 @@ services:
       - no-new-privileges:true   # no sshd here, so nothing needs setuid after the drop
     stdin_open: true
     tty: true
+
+  # --- OpenCode sessions --------------------------------------------------------
+  # One throwaway container per session, started by scripts/opencode.sh, which adds
+  # the project mounts: all of ~/projects read-only, the named projects writable
+  # (their .git/hooks and .git/config read-only), secret files and opencode/hide.txt
+  # paths empty. Run it through opencode.sh, never `docker compose run opencode`
+  # directly, so the hiding always comes with the mounts. Unlike the main
+  # container: no GPU, ports, SSH, Claude/Codex/GitHub credentials, or LAN access
+  # except llm-server's Ollama. It can commit but not push.
+  opencode:
+    profiles: ["opencode"]
+    image: agentsafe:latest
+    hostname: agentsafe-opencode
+    volumes:
+      # OpenCode's config (opencode.json, cli.json, ...) — seeded from the host
+      # config on first run by opencode.sh with API keys stripped; edit it here
+      # (or re-seed) rather than on the host
+      - ./data/opencode-config:/home/claude/.config/opencode
+      # OpenCode's state (opencode.db, sessions, logs) — persists across sessions
+      - ./data/opencode-data:/home/claude/.local/share/opencode
+      # Per-project container virtualenvs (agentsafe-venv), kept between sessions
+      - ./data/venvs:/home/claude/venvs
+      # Your custom commands, read-only: edit them on the host
+      - ~/.config/opencode/commands:/home/claude/.config/opencode/commands:ro
+      # Shared agent instructions, read-only
+      - ~/.claude/AGENTS.md:/home/claude/.config/opencode/AGENTS.md:ro
+    environment:
+      - AGENTSAFE_NO_SSHD=1
+      # llm-server's Ollama is the one LAN address allowed (port 11434)
+      - OLLAMA_HOSTS=   # e.g. 192.168.1.50
+      - GIT_TERMINAL_PROMPT=0   # a push fails at once instead of waiting for a login
+      - TERM=xterm-256color
+      - GIT_AUTHOR_NAME=agentsafe-bot
+      - GIT_AUTHOR_EMAIL=agentsafe-bot@users.noreply.github.com
+      - GIT_COMMITTER_NAME=agentsafe-bot
+      - GIT_COMMITTER_EMAIL=agentsafe-bot@users.noreply.github.com
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN          # fix ownership on mounted volumes
+      - FOWNER         # chmod on files not owned by root
+      - SETUID         # gosu to drop from root to claude
+      - SETGID         # gosu to drop from root to claude
+      - DAC_OVERRIDE   # entrypoint writes into claude-owned directories as root
+      - NET_ADMIN      # iptables egress rules
+      - NET_RAW        # iptables
+      - KILL           # tini (root, PID 1) forwards signals to the claude-owned session;
+                       # without it every forwarded signal is fatal ("[FATAL tini (1)]
+                       # Unexpected error when forwarding signal") and the container exits
+    extra_hosts:
+      - "llm-server=192.168.1.74"   # the name in opencode.json; containers don't see the host's DNS names
+    security_opt:
+      - no-new-privileges:true   # no sshd here, so nothing needs setuid after the drop
+    stdin_open: true
+    tty: true

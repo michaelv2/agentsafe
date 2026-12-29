@@ -25,8 +25,12 @@ chmod 700 "${CLAUDE_HOME}/.claude"
 chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.claude/projects" 2>/dev/null || true
 chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.claude/usage-data" 2>/dev/null || true
 
-# Vibe's home and the per-project container virtualenvs (data/vibe, data/venvs on the host)
-for _dir in "${CLAUDE_HOME}/.vibe" "${CLAUDE_HOME}/venvs"; do
+# Vibe's home, OpenCode's config/state, and the per-project container
+# virtualenvs (data/vibe, data/opencode-config, data/opencode-data, data/venvs)
+for _dir in "${CLAUDE_HOME}/.vibe" "${CLAUDE_HOME}/.config" \
+            "${CLAUDE_HOME}/.config/opencode" "${CLAUDE_HOME}/.local" \
+            "${CLAUDE_HOME}/.local/share" "${CLAUDE_HOME}/.local/share/opencode" \
+            "${CLAUDE_HOME}/venvs"; do
     if [ -d "${_dir}" ]; then
         chown ${CLAUDE_USER}:${CLAUDE_USER} "${_dir}"
     fi
