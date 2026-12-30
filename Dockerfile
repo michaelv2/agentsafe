@@ -43,7 +43,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         jq \
-        openssh-server \
         gosu \
         iptables \
         tini \
@@ -83,12 +82,6 @@ RUN chmod 755 /usr/local/bin/agentsafe-venv
 COPY scripts/agentsafe-run /usr/local/bin/agentsafe-run
 RUN chmod 755 /usr/local/bin/agentsafe-run
 
-# sshd requires this directory
-RUN mkdir -p /var/run/sshd
-
-# Fix PAM for container: pam_loginuid fails without CAP_AUDIT_WRITE
-RUN sed -i 's/session\s*required\s*pam_loginuid.so/session optional pam_loginuid.so/' /etc/pam.d/sshd
-
 # Copy CLI packages from builder and create bin symlinks
 COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js /usr/local/bin/claude \
@@ -104,20 +97,15 @@ RUN existing_user=$(getent passwd ${CLAUDE_UID} | cut -d: -f1) \
 RUN groupadd -g ${CLAUDE_GID} ${CLAUDE_USER} \
     && useradd -m -u ${CLAUDE_UID} -g ${CLAUDE_GID} -s /bin/bash ${CLAUDE_USER}
 
-# Unlock account for sshd pubkey auth (! = locked, * = no password but not locked)
-RUN sed -i 's/^claude:!:/claude:*:/' /etc/shadow
-
 # Create directory structure
 RUN mkdir -p /workspace \
         /home/${CLAUDE_USER}/.claude/commands \
         /home/${CLAUDE_USER}/.claude/hooks \
         /home/${CLAUDE_USER}/.codex \
-        /home/${CLAUDE_USER}/.ssh \
     && chown -R ${CLAUDE_USER}:${CLAUDE_USER} \
         /workspace \
         /home/${CLAUDE_USER}/.claude \
-        /home/${CLAUDE_USER}/.codex \
-        /home/${CLAUDE_USER}/.ssh
+        /home/${CLAUDE_USER}/.codex
 
 # Set up a default Python venv so the agent never needs --break-system-packages,
 # with the audited, hash-pinned packages from default-venv.txt

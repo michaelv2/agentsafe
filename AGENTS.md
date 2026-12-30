@@ -5,7 +5,7 @@ This repository is a Docker-first sandbox for running coding agents.
 
 - `Dockerfile`, `docker-compose.yml`, `entrypoint.sh`: core container build/runtime logic.
 - `scripts/`: host-side helpers (`setup-host.sh`, `start.sh`, `claude.sh`, `codex.sh`, `shell.sh`).
-- `config/`: mounted runtime configuration (credentials seed files, SSH config, Claude settings).
+- `config/`: mounted runtime configuration (Claude settings, Codex defaults, statusline, `.aiexclude`).
 - `workspace/`: bind-mounted working directory exposed inside the container at `/workspace`.
 - `README.md` and `SPEC.md`: high-level usage plus detailed architecture/security notes.
 
@@ -37,7 +37,7 @@ There is no formal unit test suite yet; use fast validation plus runtime smoke c
 bash -n entrypoint.sh scripts/*.sh
 docker compose -f docker-compose.yml config >/dev/null
 docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .
-docker exec agentsafe pgrep sshd
+docker exec -u claude agentsafe claude --version
 docker exec -u claude agentsafe codex --version
 ```
 
@@ -48,6 +48,6 @@ docker exec -u claude agentsafe codex --version
 - If runtime behavior changes, update both `docker-compose.yml` and `docker-compose.example.yml`, and sync docs (`README.md`/`SPEC.md`) in the same PR.
 
 ## Security & Configuration Tips
-- Never commit live secrets. They live outside the repo in `~/.config/agentsafe/` (`.credentials.json`, `.env`, `git-credentials`, `authorized_keys`).
+- Never commit live secrets. They live outside the repo in `~/.config/agentsafe/` (`.credentials.json`, `.env`, `git-credentials`).
 - Commit templates/placeholders only; keep local files permissioned (`600` where applicable).
 - Preserve read-only mounts and `.aiexclude` protections when changing volume mappings.

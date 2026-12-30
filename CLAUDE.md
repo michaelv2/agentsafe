@@ -43,7 +43,7 @@ WSL2 Host
     │   2. Copy OAuth seed → writable credentials (enables token refresh)
     │   3. Configure git (HTTPS PAT credential helper)
     │   4. Apply iptables egress rules (block RFC 1918, allow public internet + Ollama)
-    │   5. Optionally start sshd (disabled in main compose), then exec CMD as claude user
+    │   5. Drop privileges and exec CMD as the claude user
     │
     ├── Bind-mounted volumes (all secrets are read-only from host):
     │   /workspace (rw), explicitly named projects only, credentials-seed (ro),
@@ -55,7 +55,7 @@ WSL2 Host
     │   Available for local embeddings, ML inference, and GPU compute
     │
     └── Security layers:
-        cap_drop ALL + selective cap_add, non-root user,
+        cap_drop ALL + selective cap_add, non-root user, no-new-privileges,
         no published ports or SSH, .aiexclude blocks credential reads
 ```
 
@@ -69,17 +69,16 @@ WSL2 Host
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | Multi-stage build: builder (`node:22-slim`) + runtime (`nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` with Node.js 22 via NodeSource). Installs Claude CLI, Python venv, sshd, iptables, tini. CUDA runtime + cuDNN 9 available for GPU workloads |
+| `Dockerfile` | Multi-stage build: builder (`node:22-slim`) + runtime (`nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` with Node.js 22 via NodeSource). Installs Claude CLI, Python venv, iptables, tini. CUDA runtime + cuDNN 9 available for GPU workloads |
 | `docker-compose.yml` | Main container config: GPU runtime, no project mounts by default (use `mount-project.sh`), no published ports or SSH, no automatic restart, volume mounts, env, capabilities |
-| `entrypoint.sh` | Container init: credential setup, git config, iptables rules, optional sshd start, privilege drop |
+| `entrypoint.sh` | Container init: credential setup, git config, iptables rules, privilege drop |
 | `scripts/setup-host.sh` | Host one-time setup: NVIDIA toolkit install, directory/placeholder creation |
 | `scripts/start.sh` | Optional main-container launcher: pre-flight config checks, auto-build, compose up |
 | `scripts/rebuild.sh` | Rebuilds the image without starting the main container |
-| `scripts/mount-project.sh` | Adds, changes, or shows explicit read-only/writable project mounts in `docker-compose.yml` |
+| `scripts/mount-project.sh` | Adds, changes, or shows explicit read-only/writable project mounts in `docker-compose.yml`; validates secret/escape symlinks and generates `/dev/null` secret masks via `secret-hiding.sh` |
 | `config/settings.json` | Claude CLI settings: tool permissions, deny rules for secrets, statusline, auto-update disabled |
 | `config/statusline.sh` | Claude CLI statusline script (model, cwd, context bar, cost) |
 | `config/.aiexclude` | Glob patterns preventing Claude from reading secrets |
-| `config/sshd_config` | Hardened sshd: key-only auth, no root, no agent forwarding, local forwarding only |
 | `scripts/vibe.sh` | Runs Mistral Vibe in a throwaway container (`vibe` compose service, profile `vibe`) that mounts only the named projects: positional projects and `-w`/`--write` projects writable (whole `.git` read-only), `-r`/`--read` projects read-only; unnamed projects are absent. Secret files (incl. `.envrc`) and `vibe/hide.txt` paths are shown empty inside mounted projects (`--shell` gives bash with the same view), and each named project's `.envrc` is loaded as env vars in place of direnv (only its `export KEY=value` lines; `source`, `dotenv` etc. are ignored). No GPU, ports, SSH, credentials beyond Vibe's own key, or LAN except llm-server's Ollama port (for local subagents); host `~/.vibe/agents` and `~/.vibe/skills` mounted read-only; can't commit or push. `data/vibe/config.toml` is a copy of the host's `~/.vibe/config.toml`, refreshed at every launch (a change saved inside the container lasts until then); the settings that differ in the container are `VIBE_*` variables in the compose files. State in `data/vibe` |
 | `vibe/` | Tracked Vibe templates: `constraints.txt` (audited, pinned dependency set for the image), `AGENTS.container.md` (appended to the host's `~/.vibe/AGENTS.md` on every run), `hide.txt` (paths sessions see as empty) |
 | `opencode/` | Tracked OpenCode templates: `AGENTS.container.md` (appended to the host's global AGENTS.md in the generated config), `hide.txt` (paths sessions see as empty) |

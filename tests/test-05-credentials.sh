@@ -41,8 +41,10 @@ done
 [[ -f "$shome/.config/agentsafe/.credentials.json" ]] || fail "setup-host.sh did not create credentials placeholder in secrets dir"
 [[ -f "$shome/.config/agentsafe/git-credentials" ]] || fail "setup-host.sh did not create git credentials placeholder in secrets dir"
 [[ -f "$shome/.config/agentsafe/.env" ]] || fail "setup-host.sh did not create .env placeholder in secrets dir"
-[[ -f "$shome/.config/agentsafe/authorized_keys" ]] || fail "setup-host.sh did not create authorized_keys placeholder in secrets dir"
+[[ ! -e "$shome/.config/agentsafe/authorized_keys" ]] || fail "setup-host.sh still creates authorized_keys placeholder in secrets dir"
 [[ ! -e "$srepo/config/.credentials.json" ]] || fail "setup-host.sh wrote secrets into the repo tree"
+setup_script="$(cat "$REPO_ROOT/scripts/setup-host.sh")"
+assert_not_contains "$setup_script" "authorized_keys" "setup-host.sh still mentions authorized_keys"
 
 # Convenience denylists must at least cover the seed and live credential names.
 python3 - "$REPO_ROOT/config/settings.json" <<'PY'

@@ -1,6 +1,8 @@
 # AgentSafe
 
-A hardened Docker sandbox for running coding agents locally with GPU support and network isolation. Claude CLI and Codex CLI can run in the main `agentsafe` container, but it has no published ports or SSH, is stopped by default, and mounts no projects unless you add them explicitly with `scripts/mount-project.sh`. Mistral Vibe and OpenCode run in throwaway containers, one per session, and only mount the projects named at launch.
+A hardened Docker sandbox for running coding agents locally with GPU support and network isolation. Claude CLI and Codex CLI can run in the main `agentsafe` container, but it has no published ports or SSH, enables `no-new-privileges`, drops sshd-only capabilities, is stopped by default, and mounts no projects unless you add them explicitly with `scripts/mount-project.sh`. Mistral Vibe and OpenCode run in throwaway containers, one per session, and only mount the projects named at launch.
+
+If you mount a project into the main container, `mount-project.sh` rejects symlinks that could expose container credentials and mounts secret-named files as `/dev/null`. The masks reflect files present when the script runs: rerun it and recreate the container if secret files change. Paths in `vibe/hide.txt` are not applied to the main container.
 
 See [SPEC.md](SPEC.md) for architecture, security details, and setup instructions.
 

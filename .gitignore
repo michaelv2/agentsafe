@@ -3,7 +3,6 @@
 # =============================================================================
 config/.credentials.json
 config/git-credentials
-config/authorized_keys
 config/.env
 
 # Catch-all for future secrets in config/

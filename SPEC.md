@@ -45,7 +45,7 @@ Multi-stage build borrowing patterns from [cabinlab/claude-code-sdk-docker](http
 
 - **Base:** `node:22-slim` (Debian). NVIDIA Container Toolkit handles GPU driver mounting at runtime, so no CUDA base image needed. Pre-built PyTorch wheels bundle their own CUDA runtime.
 - Non-root `claude` user baked into image
-- Tools: Python 3, pip, git, curl, openssh-server, common CLI utils
+- Tools: Python 3, pip, git, curl, common CLI utils
 - Claude CLI and Codex CLI installed globally via npm
 - `.claude/` scaffolding: hooks dir, `.aiexclude`, settings
 - Build deps (build-essential, etc.) stripped via multi-stage
@@ -113,16 +113,13 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 - `cap_drop: ALL` with only required capabilities added back:
   - `CHOWN`, `FOWNER` — fix ownership on mounted volumes
   - `SETUID`, `SETGID` — gosu privilege drop
-  - `SYS_CHROOT` — sshd privilege separation
-  - `DAC_OVERRIDE` — sshd reading authorized_keys
-  - `AUDIT_WRITE` — sshd audit logging for PTY sessions
+  - `DAC_OVERRIDE` — entrypoint file setup
   - `NET_ADMIN`, `NET_RAW` — iptables egress rules
-- `no-new-privileges` is **not** used on the main service to preserve the optional sshd path; Vibe and OpenCode services enable it
+- `no-new-privileges` is enabled on the main, Vibe, and OpenCode services
+- No SSH server is installed; the main container publishes no ports and does not grant sshd-only capabilities (`SYS_CHROOT`, `AUDIT_WRITE`)
 - No Docker socket mounted (agent cannot control Docker)
-- Main container disables sshd (`AGENTSAFE_NO_SSHD=1`) and publishes no ports
 - `.aiexclude` patterns prevent Claude from reading credentials, SSH keys, `.env`, etc.
 - Python packages installed via `venv` (never `--break-system-packages`)
-- PAM `pam_loginuid.so` set to `optional` (required for container PTY allocation)
 
 ## File Structure
 
@@ -132,13 +129,12 @@ agentsafe/
 ├── SANDBOX.md              # Original requirements
 ├── Dockerfile              # Multi-stage custom image
 ├── docker-compose.yml      # Orchestration + GPU + networking
-├── entrypoint.sh           # Process setup, sshd, permissions
+├── entrypoint.sh           # Process setup, permissions
 ├── config/
 │   ├── .aiexclude          # Convenience denylist for Claude file tools
 │   ├── codex-config.toml   # Codex defaults
-│   ├── settings.json       # Claude CLI settings
-│   └── sshd_config         # Hardened SSH server config
-├── ~/.config/agentsafe/    # Host-side secrets (outside ~/projects): seeds, PAT, SSH keys, .env
+│   └── settings.json       # Claude CLI settings
+├── ~/.config/agentsafe/    # Host-side secrets (outside ~/projects): seeds, PAT, .env
 └── scripts/
     ├── claude.sh           # Shortcut: launch Claude CLI in container
     ├── codex.sh            # Shortcut: launch Codex CLI in container

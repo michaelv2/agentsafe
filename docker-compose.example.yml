@@ -28,7 +28,8 @@ services:
       - ./workspace:/workspace/scratch
 
       # Explicit project mounts only; unnamed projects are not mounted.
-      # Use scripts/mount-project.sh to add/remove/change projects, or add manually:
+      # Use scripts/mount-project.sh to add/remove/change projects here.
+      # Or add mounts manually:
       # - ~/projects/my-project:/workspace/projects/my-project
       # - ~/projects/read-only-project:/workspace/projects/read-only-project:ro
       # For writable git repos, mount the whole .git directory read-only so the
@@ -71,7 +72,6 @@ services:
       - ${HOME}/.config/agentsafe/.env
     environment:
       # No SSH server in the main container
-      - AGENTSAFE_NO_SSHD=1
 
       # NVIDIA
       - NVIDIA_VISIBLE_DEVICES=all
@@ -98,17 +98,16 @@ services:
       - FOWNER         # chmod on files not owned by root
       - SETUID         # gosu to drop from root to claude
       - SETGID         # gosu to drop from root to claude
-      - SYS_CHROOT     # sshd privilege separation
-      - DAC_OVERRIDE   # sshd reading authorized_keys
-      - AUDIT_WRITE    # sshd audit logging
+      - DAC_OVERRIDE   # entrypoint file setup
       - NET_ADMIN      # iptables egress rules
       - NET_RAW        # iptables
       - KILL           # tini (root, PID 1) forwards signals to the claude-owned session;
                        # without it every forwarded signal is fatal ("[FATAL tini (1)]
                        # Unexpected error when forwarding signal") and the container exits
-    # NOTE: no-new-privileges is omitted because sshd needs setuid on child
-    # processes after authentication. Security is maintained via cap_drop ALL
-    # with only specific capabilities added back.
+    # No SSH server is installed; adding one later would require an explicit
+    # change to this security posture.
+    security_opt:
+      - no-new-privileges:true
 
     # --- Lifecycle ---
     restart: "no"
@@ -138,7 +137,6 @@ services:
       - ~/.vibe/agents:/home/claude/.vibe/agents:ro
       - ~/.vibe/skills:/home/claude/.vibe/skills:ro
     environment:
-      - AGENTSAFE_NO_SSHD=1
       # Settings that differ in the container, layered over the config.toml copy that vibe.sh
       # makes from the host's ~/.vibe/config.toml at every launch
       - VIBE_DEFAULT_AGENT=auto-approve   # the container is the boundary: Vibe approves its own tool calls
@@ -177,7 +175,7 @@ services:
       - "o4507101628137472.ingest.de.sentry.io:0.0.0.0"
       - "o4507101628137472.ingest.de.sentry.io=::"
     security_opt:
-      - no-new-privileges:true   # no sshd here, so nothing needs setuid after the drop
+      - no-new-privileges:true
     stdin_open: true
     tty: true
 
@@ -200,7 +198,6 @@ services:
       # Host commands/agents/skills are mounted read-only by opencode.sh.
       - ./data/opencode-data:/home/claude/.local/share/opencode
     environment:
-      - AGENTSAFE_NO_SSHD=1
       # Ignore repository-controlled OpenCode config/rules/components and host plugin
       # discovery; opencode.sh also masks repo opencode.json/.opencode/.agents paths.
       - OPENCODE_DISABLE_PROJECT_CONFIG=1
@@ -230,6 +227,6 @@ services:
     extra_hosts:
       - "llm-server=192.168.1.74"   # the name in opencode.json; containers don't see the host's DNS names
     security_opt:
-      - no-new-privileges:true   # no sshd here, so nothing needs setuid after the drop
+      - no-new-privileges:true
     stdin_open: true
     tty: true

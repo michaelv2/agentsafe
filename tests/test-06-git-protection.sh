@@ -61,8 +61,10 @@ EOF
 (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh demo rw >/dev/null)
 compose="$(cat "$repo/docker-compose.yml")"
 assert_contains "$compose" "~/projects/demo/.git:/workspace/projects/demo/.git:ro" "mount-project.sh did not protect whole .git"
-assert_not_contains "$compose" ".git/hooks:" "mount-project.sh still uses per-file git hooks mount"
-assert_not_contains "$compose" ".git/config:" "mount-project.sh still uses per-file git config mount"
+assert_not_contains "$compose" "~/projects/demo/.git/hooks:/workspace/projects/demo/.git/hooks" \
+    "mount-project.sh still uses per-file git hooks mount"
+assert_not_contains "$compose" "~/projects/demo/.git/config:/workspace/projects/demo/.git/config" \
+    "mount-project.sh still uses per-file git config mount"
 for bad in gitfile-proj commondir-proj linkgit; do
     set +e
     (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh "$bad" rw >/dev/null 2>&1)

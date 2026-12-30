@@ -9,13 +9,17 @@
 #   ./scripts/mount-project.sh fintools ro    # Mount read-only
 #   ./scripts/mount-project.sh fintools       # Show current status
 #
-# Other projects remain unmounted. The stopped main container is not started automatically.
+# Secret-named files inside the project are mounted as /dev/null and unsafe
+# symlinks are rejected, using the same helpers as the throwaway launchers.
+# Other projects remain unmounted. The stopped main container is not started
+# automatically.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/project-guard.sh"
 source "$SCRIPT_DIR/git-guard.sh"
+source "$SCRIPT_DIR/secret-hiding.sh"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMPOSE_FILE="${REPO_DIR}/docker-compose.yml"
 PROJECTS_DIR="$HOME/projects"
@@ -43,23 +47,12 @@ if [[ -L "$PROJECTS_DIR/$PROJECT" ]]; then
     echo "Error: project '$PROJECT' is a symlink; refusing mount" >&2
     exit 1
 fi
-if [[ "$ACTION" == "rw" ]]; then
-    if project_is_protected "$PROJECTS_DIR" "$PROJECT"; then
-        echo "Error: project '$PROJECT' is host-control code and cannot be mounted writable" >&2
-        exit 1
-    fi
-    git_layout_is_safe "$PROJECTS_DIR/$PROJECT" || exit 1
-fi
 
 # Mount lines managed for this project.
 RW_MOUNT_LINE="      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}"
 RO_MOUNT_LINE="      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}:ro"
 GIT_MOUNT_LINE="      - ~/projects/${PROJECT}/.git:/workspace/projects/${PROJECT}/.git:ro"
 VENV_MOUNT_LINE="      - ./data/venvs/${PROJECT}:/home/claude/venvs/${PROJECT}"
-OLD_GIT_LINES=()
-for _path in .git/hooks .git/config; do
-    OLD_GIT_LINES+=("      - ~/projects/${PROJECT}/${_path}:/workspace/projects/${PROJECT}/${_path}:ro")
-done
 
 is_rw() {
     grep -qxF "$RW_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
@@ -73,27 +66,98 @@ has_git_protection() {
     grep -qxF "$GIT_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
 }
 
-remove_line() {
-    local line="$1" escaped
-    escaped="$(printf '%s\n' "$line" | sed 's/[[\.*^$()+?{|]/\\&/g')"
-    sed -i "\|${escaped}|d" "$COMPOSE_FILE"
+remove_project_block() {
+    local project="$1" tmp
+    tmp="$(mktemp "${COMPOSE_FILE}.XXXXXX")"
+    awk -v begin="      # agentsafe:project ${project} begin" \
+        -v end="      # agentsafe:project ${project} end" '
+        $0 == begin { skip = 1; next }
+        $0 == end { skip = 0; next }
+        !skip { print }
+    ' "$COMPOSE_FILE" > "$tmp"
+    chmod --reference="$COMPOSE_FILE" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$COMPOSE_FILE"
 }
 
-insert_lines() {
-    local insert_file="$1"
-    local marker="# Use scripts/mount-project.sh to add/remove projects here"
-    local last_override
-    if grep -qF "$marker" "$COMPOSE_FILE"; then
-        sed -i "\|$marker|r $insert_file" "$COMPOSE_FILE"
-    else
-        last_override="$(grep -n '^\s*- ~/projects/[^:]*:/workspace/projects/' "$COMPOSE_FILE" | tail -1 | cut -d: -f1)"
-        if [[ -n "$last_override" ]]; then
-            sed -i "${last_override}r $insert_file" "$COMPOSE_FILE"
-        else
-            echo "Error: could not find insertion point in $COMPOSE_FILE"
-            exit 1
+remove_legacy_project_lines() {
+    local project="$1" tmp
+    tmp="$(mktemp "${COMPOSE_FILE}.XXXXXX")"
+    awk -v rw="      - ~/projects/${project}:/workspace/projects/${project}" \
+        -v ro="      - ~/projects/${project}:/workspace/projects/${project}:ro" \
+        -v git="      - ~/projects/${project}/.git:/workspace/projects/${project}/.git:ro" \
+        -v venv="      - ./data/venvs/${project}:/home/claude/venvs/${project}" \
+        -v oldhooks="      - ~/projects/${project}/.git/hooks:/workspace/projects/${project}/.git/hooks:ro" \
+        -v oldconfig="      - ~/projects/${project}/.git/config:/workspace/projects/${project}/.git/config:ro" \
+        -v maskprefix="      - /dev/null:/workspace/projects/${project}/" '
+        $0 == rw || $0 == ro || $0 == git || $0 == venv || $0 == oldhooks || $0 == oldconfig { next }
+        index($0, maskprefix) == 1 { next }
+        { print }
+    ' "$COMPOSE_FILE" > "$tmp"
+    chmod --reference="$COMPOSE_FILE" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$COMPOSE_FILE"
+}
+
+insert_block() {
+    local block="$1" marker line_num tmp
+
+    for marker in \
+        "# Use scripts/mount-project.sh to add/remove/change projects here" \
+        "# Use scripts/mount-project.sh to add/remove projects here"; do
+        if grep -qF "$marker" "$COMPOSE_FILE"; then
+            sed -i "\|$marker|r $block" "$COMPOSE_FILE"
+            return 0
         fi
+    done
+
+    # Existing compose files without the marker: add it after the scratch mount.
+    line_num="$(grep -nF '      - ./workspace:/workspace/scratch' "$COMPOSE_FILE" | head -1 | cut -d: -f1 || true)"
+    if [[ -n "$line_num" ]]; then
+        tmp="$(mktemp "${COMPOSE_FILE}.XXXXXX")"
+        {
+            printf '      %s\n' "# Use scripts/mount-project.sh to add/remove/change projects here"
+            cat "$block"
+        } > "$tmp"
+        sed -i "${line_num}r $tmp" "$COMPOSE_FILE"
+        rm -f "$tmp"
+        return 0
     fi
+
+    line_num="$(grep -n '^\s*- ~/projects/[^:]*:/workspace/projects/' "$COMPOSE_FILE" | tail -1 | cut -d: -f1 || true)"
+    if [[ -n "$line_num" ]]; then
+        sed -i "${line_num}r $block" "$COMPOSE_FILE"
+        return 0
+    fi
+
+    echo "Error: could not find insertion point in $COMPOSE_FILE" >&2
+    return 1
+}
+
+write_project_block() {
+    local project="$1" mode="$2" block="$3" f rel
+    local -a masks=()
+
+    while IFS= read -r -d '' f; do
+        rel="${f#"$PROJECTS_DIR/$project/"}"
+        masks+=("      - /dev/null:/workspace/projects/${project}/${rel}:ro")
+    done < <(find_secret_paths "$PROJECTS_DIR/$project")
+
+    {
+        printf '      # agentsafe:project %s begin\n' "$project"
+        if [[ "$mode" == "rw" ]]; then
+            printf '%s\n' "$RW_MOUNT_LINE"
+            if [[ -d "$PROJECTS_DIR/$project/.git" ]]; then
+                printf '%s\n' "$GIT_MOUNT_LINE"
+            fi
+            mkdir -p "${REPO_DIR}/data/venvs/${project}"
+            printf '%s\n' "$VENV_MOUNT_LINE"
+        else
+            printf '%s\n' "$RO_MOUNT_LINE"
+        fi
+        if [[ ${#masks[@]} -gt 0 ]]; then
+            printf '%s\n' "${masks[@]}"
+        fi
+        printf '      # agentsafe:project %s end\n' "$project"
+    } > "$block"
 }
 
 case "$ACTION" in
@@ -109,53 +173,36 @@ case "$ACTION" in
         fi
         exit 0
         ;;
-    rw)
-        if is_rw && has_git_protection; then
-            echo "$PROJECT is already mounted rw"
-            exit 0
+    rw|ro)
+        if [[ "$ACTION" == "rw" ]]; then
+            if project_is_protected "$PROJECTS_DIR" "$PROJECT"; then
+                echo "Error: project '$PROJECT' is host-control code and cannot be mounted writable" >&2
+                exit 1
+            fi
+            git_layout_is_safe "$PROJECTS_DIR/$PROJECT" || exit 1
         fi
-        if is_rw && [[ ! -d "$PROJECTS_DIR/$PROJECT/.git" ]]; then
-            echo "$PROJECT is already mounted rw"
-            exit 0
-        fi
+        validate_secret_symlinks "$PROJECTS_DIR" "$PROJECT" || exit 1
 
-        for _line in "$RO_MOUNT_LINE" "$RW_MOUNT_LINE" "$GIT_MOUNT_LINE" "$VENV_MOUNT_LINE" "${OLD_GIT_LINES[@]}"; do
-            remove_line "$_line"
-        done
-
-        INSERT_FILE="$(mktemp)"
-        trap 'rm -f "$INSERT_FILE"' EXIT
-        printf '%s\n' "$RW_MOUNT_LINE" > "$INSERT_FILE"
-        if [[ -d "$PROJECTS_DIR/$PROJECT/.git" ]]; then
-            printf '%s\n' "$GIT_MOUNT_LINE" >> "$INSERT_FILE"
-        fi
-        mkdir -p "${REPO_DIR}/data/venvs/${PROJECT}"
-        printf '%s\n' "$VENV_MOUNT_LINE" >> "$INSERT_FILE"
-        insert_lines "$INSERT_FILE"
-
-        echo "Mounted $PROJECT rw"
-        ;;
-    ro)
-        if is_ro; then
-            echo "$PROJECT is already mounted ro"
-            exit 0
-        fi
-
-        for _line in "$RW_MOUNT_LINE" "$RO_MOUNT_LINE" "$GIT_MOUNT_LINE" "$VENV_MOUNT_LINE" "${OLD_GIT_LINES[@]}"; do
-            remove_line "$_line"
-        done
-
-        INSERT_FILE="$(mktemp)"
-        trap 'rm -f "$INSERT_FILE"' EXIT
-        printf '%s\n' "$RO_MOUNT_LINE" > "$INSERT_FILE"
-        insert_lines "$INSERT_FILE"
-
-        echo "Mounted $PROJECT ro"
+        BLOCK_FILE="$(mktemp)"
+        TMP_INSERT=""
+        trap 'rm -f "$BLOCK_FILE" "$TMP_INSERT"' EXIT
+        write_project_block "$PROJECT" "$ACTION" "$BLOCK_FILE"
+        remove_project_block "$PROJECT"
+        remove_legacy_project_lines "$PROJECT"
+        insert_block "$BLOCK_FILE"
         ;;
     *)
         usage
         ;;
 esac
+
+if [[ "$ACTION" == "rw" ]]; then
+    echo "Mounted $PROJECT rw"
+else
+    echo "Mounted $PROJECT ro"
+fi
+
+echo "Warning: secret-file masks reflect files present under ~/projects/${PROJECT} now; rerun this script and recreate the container if secret files change. Paths in vibe/hide.txt are not applied to the main container." >&2
 
 # Only recreate a running main container. If it is stopped or absent, keep it stopped.
 CONTAINER="agentsafe"

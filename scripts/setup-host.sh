@@ -117,16 +117,6 @@ EOF
         echo "[OK] .env already exists"
     fi
 
-    # SSH authorized_keys placeholder
-    if [ ! -f "${SECRETS_DIR}/authorized_keys" ]; then
-        touch "${SECRETS_DIR}/authorized_keys"
-        chmod 600 "${SECRETS_DIR}/authorized_keys"
-        echo "[TODO] ${SECRETS_DIR}/authorized_keys created (empty)"
-        echo "       Add your public key(s) for SSH access"
-    else
-        echo "[OK] authorized_keys already exists"
-    fi
-
     # Codex defaults placeholder
     if [ ! -f "${CONFIG_DIR}/codex-config.toml" ]; then
         cat > "${CONFIG_DIR}/codex-config.toml" <<'EOF'
@@ -180,9 +170,8 @@ echo ""
 echo "Next steps:"
 echo "  1. Copy Claude credentials:   cp ~/.claude/.credentials.json ${SECRETS_DIR}/.credentials.json"
 echo "  2. Add GitHub PAT to:         ${SECRETS_DIR}/git-credentials"
-echo "  3. Add SSH public key to:     ${SECRETS_DIR}/authorized_keys"
-echo "  4. Restrict seeds to root:    sudo chown root:root ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials ${SECRETS_DIR}/authorized_keys && sudo chmod 600 ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials ${SECRETS_DIR}/authorized_keys"
-echo "  5. Review Codex defaults:     ${CONFIG_DIR}/codex-config.toml"
-echo "  6. Build the image:           docker build --build-arg CLAUDE_UID=$(id -u) --build-arg CLAUDE_GID=$(id -g) -t agentsafe:latest ${PROJECT_DIR}"
-echo "  7. Launch:                    docker compose -f ${PROJECT_DIR}/docker-compose.yml up -d"
+echo "  3. Restrict seeds to root:    sudo chown root:root ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials && sudo chmod 600 ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials"
+echo "  4. Review Codex defaults:     ${CONFIG_DIR}/codex-config.toml"
+echo "  5. Build the image:           docker build --build-arg CLAUDE_UID=$(id -u) --build-arg CLAUDE_GID=$(id -g) -t agentsafe:latest ${PROJECT_DIR}"
+echo "  6. Launch:                    docker compose -f ${PROJECT_DIR}/docker-compose.yml up -d"
 echo ""

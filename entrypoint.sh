@@ -89,10 +89,6 @@ prepare_managed_paths() {
     # Workspace directory (bind-mounted from host, may arrive as root-owned)
     ensure_dir /workspace
 
-    # .ssh directory; authorized_keys is mounted read-only, ownership is best-effort
-    ensure_dir "${CLAUDE_HOME}/.ssh" 700
-    /usr/bin/chown -h "${CLAUDE_USER}:${CLAUDE_GROUP}" "${CLAUDE_HOME}/.ssh/authorized_keys" 2>/dev/null || true
-
     ensure_dir "${CLAUDE_HOME}/.claude" 700
     ensure_dir "${CLAUDE_HOME}/.claude/projects"
     ensure_dir "${CLAUDE_HOME}/.claude/usage-data"
@@ -186,18 +182,7 @@ main() {
     echo "[agentsafe] IPv6 network egress rules applied"
 
     # =========================================================================
-    # 7. Start SSH server
-    # =========================================================================
-    if [ "${AGENTSAFE_NO_SSHD:-0}" = "1" ]; then
-        echo "[agentsafe] sshd skipped (AGENTSAFE_NO_SSHD=1)"
-    else
-        /usr/bin/ssh-keygen -A 2>/dev/null || true
-        echo "[agentsafe] Starting sshd"
-        /usr/sbin/sshd
-    fi
-
-    # =========================================================================
-    # 8. Drop to non-root user and exec CMD
+    # 7. Drop to non-root user and exec CMD
     # =========================================================================
     echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
     exec /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"

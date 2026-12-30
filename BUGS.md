@@ -40,8 +40,9 @@ boundary impact.
 9. **High — DONE** — Main container has writable host-side shared state
    (`docker-compose.yml:84-102`, `131-149`). The real risk was shared Hugging
    Face cache, Cortex memory, and venvs; HF and venvs are separated,
-   `claude-cortex` was removed, `no-new-privileges` is a documented sshd
-   trade-off, and `cap_drop: ALL` already drops the bounding set.
+   `claude-cortex` was removed, the main service now enables
+   `no-new-privileges` and drops sshd-only capabilities as sshd is disabled,
+   and `cap_drop: ALL` already drops the bounding set.
 10. **High — DONE** — Published ports listen on every host interface, so anything an
     agent serves is reachable from the LAN (`docker-compose.yml:24-27`).
     Decision: removed the web port range and later removed SSH port `2222`
@@ -202,10 +203,13 @@ seeds moved out of `~/projects/agentsafe/config` to `~/.config/agentsafe`;
 Compose, `start.sh`, and `setup-host.sh` use the new directory and warn when
 seeds are not root-owned mode 600. The main container now mounts no projects by
 default; the old `memoize/.env`, `yt-queue/.env`, and `fintools/.envrc` masks
-were removed with those mounts. If a project is later mounted with
-`mount-project.sh`, add explicit secret masks for it. `settings.json` and
-`.aiexclude` include explicit seed/credential names as convenience only.
-Covered by `tests/test-05-credentials.sh`. The live credential copies and `env_file`
+were removed with those mounts. `mount-project.sh` now reuses
+`secret-hiding.sh`: it generates `/dev/null` masks for every secret-named file
+in a mounted project, rejects secret-named symlinks and symlinks escaping into
+container credentials for both `rw` and `ro`, and warns that masks are
+regenerated only when the script is rerun. `settings.json` and `.aiexclude`
+include explicit seed/credential names as convenience only. Covered by
+`tests/test-05-credentials.sh` and `tests/test-17-mount-project-safety.sh`. The live credential copies and `env_file`
 values remain readable by the main-container agent process; scope and rotate
 those credentials on the host (see the secrets checklist kept outside the
 repo note).
@@ -366,15 +370,19 @@ findings must be fixed first.
 under the container-private `data/huggingface-cache` directory, not
 `~/.cache/huggingface`. Shared `data/venvs` is gone; the main compose file and
 both launchers mount only named projects' venv directories.
-`no-new-privileges` remains a documented sshd trade-off. Covered by
-`tests/test-09-shared-state.sh`. `claude-cortex` was retired on 2026-12-30 and
-all Cortex mounts, environment, hooks, and MCP registration were removed
-(`tests/test-12-cortex-removal.sh`). Cached HF models will be downloaded again
-into the container cache.
+`claude-cortex` was retired on 2026-12-30 and all Cortex mounts, environment,
+hooks, and MCP registration were removed (`tests/test-12-cortex-removal.sh`).
+The main service now enables `no-new-privileges` and drops sshd-only
+capabilities (`SYS_CHROOT`, `AUDIT_WRITE`). The SSH server, `sshd_config`,
+`authorized_keys` handling, and `AGENTSAFE_NO_SSHD` flag were removed entirely.
+Covered by `tests/test-09-shared-state.sh` and `tests/test-14-main-isolation.sh`.
+Cached HF models will be downloaded again into the container cache.
 
-The main service omits `security_opt: no-new-privileges` (present on the
-throwaway services). Setuid-root binaries combined with the missing capability
-bounding-set protections are a defense-in-depth gap.
+The main service previously omitted `security_opt: no-new-privileges` (present
+on the throwaway services) to preserve the optional sshd path. Setuid-root
+binaries combined with the missing capability bounding-set protections were a
+defense-in-depth gap; that is now closed for the default main service. Enabling
+sshd later requires an explicit change to this security posture.
 
 More importantly, the main container has read-write mounts to host state:
 
@@ -396,8 +404,9 @@ container's remaining need for setuid.
 
 **Status: DONE (2026-12-29; expanded 2026-12-30).** Removed the `8025-8050` web
 port range and SSH port `2222` from both compose files, Dockerfile `EXPOSE`,
-`start.sh` reporting, and SPEC. The main container sets `AGENTSAFE_NO_SSHD=1`,
-uses `restart: "no"`, and mounts only explicit projects. Covered by
+`start.sh` reporting, and SPEC. SSH server/configuration artifacts were removed
+from the image, entrypoint, compose files, and docs. The main container uses
+`restart: "no"` and mounts no projects by default. Covered by
 `tests/test-10-web-ports.sh` and `tests/test-14-main-isolation.sh`.
 
 `docker-compose.yml:24-27` publishes `2222` and `8025-8050` without a host IP,
