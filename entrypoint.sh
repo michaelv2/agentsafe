@@ -160,13 +160,13 @@ main() {
     # =========================================================================
     # 5. Configure git for the machine user (HTTPS credential helper)
     # =========================================================================
-    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global credential.helper "store --file=${CLAUDE_HOME}/.git-credentials"
-    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.name "${GIT_AUTHOR_NAME:-agentsafe-bot}"
-    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.email "${GIT_AUTHOR_EMAIL:-agentsafe-bot@users.noreply.github.com}"
+    /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/git config --global credential.helper "store --file=${CLAUDE_HOME}/.git-credentials"
+    /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.name "${GIT_AUTHOR_NAME:-agentsafe-bot}"
+    /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.email "${GIT_AUTHOR_EMAIL:-agentsafe-bot@users.noreply.github.com}"
 
     # Rewrite SSH GitHub URLs to HTTPS so the PAT credential helper is used,
     # without modifying the actual remote (which is bind-mounted from the host).
-    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global url."https://github.com/".insteadOf "git@github.com:"
+    /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/git config --global url."https://github.com/".insteadOf "git@github.com:"
 
     # =========================================================================
     # 6. Network egress rules — block LAN, allow internet + Ollama
@@ -200,7 +200,7 @@ main() {
     # 8. Drop to non-root user and exec CMD
     # =========================================================================
     echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
-    exec /usr/bin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"
+    exec /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"
 }
 
 parse_ollama_hosts() {

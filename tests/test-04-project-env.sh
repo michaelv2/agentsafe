@@ -63,7 +63,7 @@ entrypoint="$(cat "$repo/entrypoint.sh")"
 if grep -q 'agentsafe-env' "$repo/entrypoint.sh"; then
     fail "entrypoint reads the project env file as root"
 fi
-if ! grep -Eq 'exec[[:space:]]+/usr/bin/gosu[[:space:]]+.*agentsafe-run' "$repo/entrypoint.sh"; then
+if ! grep -Eq 'exec[[:space:]]+/usr/sbin/gosu[[:space:]]+.*agentsafe-run' "$repo/entrypoint.sh"; then
     fail "entrypoint does not exec through agentsafe-run after dropping privileges"
 fi
 if ! grep -q 'agentsafe-run' "$repo/Dockerfile"; then

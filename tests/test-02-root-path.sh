@@ -23,8 +23,12 @@ if grep -Eq '^[[:space:]]*SAFE_PATH=.*(\.venv|/home/)' <<<"$entrypoint"; then
     fail "entrypoint's SAFE_PATH contains an agent-owned directory"
 fi
 
-if ! tr '\n' ' ' <<<"$entrypoint" | grep -Eq 'exec[[:space:]]+/usr/bin/gosu[[:space:]]+.*(env[[:space:]]+PATH=|agentsafe-run)'; then
+if ! tr '\n' ' ' <<<"$entrypoint" | grep -Eq 'exec[[:space:]]+/usr/sbin/gosu[[:space:]]+.*(env[[:space:]]+PATH=|agentsafe-run)'; then
     fail "entrypoint does not restore the venv PATH only when dropping to claude"
+fi
+
+if grep -Eq '/usr/bin/gosu([[:space:]]|$)' <<<"$entrypoint"; then
+    fail "entrypoint uses /usr/bin/gosu, but the image installs gosu at /usr/sbin/gosu"
 fi
 
 # Root commands should not rely on PATH lookup from an agent-owned directory.
