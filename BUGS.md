@@ -5,45 +5,76 @@ No secrets, host credential files, or transcripts were read during the review.
 
 ## Priority list
 
-1. **Critical** — A writable `agentsafe` repository exposes host launchers and
+Taxonomy used below: **CRITICAL** means an agent can gain root in the container,
+execute code on the host, or alter host-side controls; **HIGH** means live
+secrets are exposed, the sandbox boundary is weakened, or data/code persists in
+a way that affects later sessions or the LAN; **LOW** means hardening,
+operational reliability, documentation, or an item with no direct privilege or
+boundary impact.
+
+**CRITICAL**
+
+1. **Critical — DONE** — A writable `agentsafe` repository exposes host launchers and
    Compose configuration to agents (`scripts/vibe.sh`, `scripts/opencode.sh`).
-2. **Critical** — Root entrypoint executes binaries from the agent-writable venv
+2. **Critical — DONE** — Root entrypoint executes binaries from the agent-writable venv
    (`Dockerfile:121-128`, `entrypoint.sh`).
-3. **Critical** — Root entrypoint follows symlinks created by the agent
+3. **Critical — DONE** — Root entrypoint follows symlinks created by the agent
    (`entrypoint.sh:15-37`, `46-80`).
-4. **Critical** — Project `.envrc` values become dangerous environment variables
+4. **Critical — DONE** — Project `.envrc` values become dangerous environment variables
    for root and the agent (`scripts/vibe.sh:164-175`,
    `scripts/opencode.sh:145-156`).
-5. **High** — Main-container credentials are readable by the agent
+6. **Critical — DONE** — Missing git protections in the main compose file and git
+   metadata gaps (`docker-compose.yml:46-54`,
+   `scripts/git-integrity-check.sh`). The host run of `git status` can execute
+   agent-written metadata, so this moved up from High.
+
+**HIGH**
+
+5. **High — DONE (residual risks documented)** — Main-container credentials are readable by the agent
    (`config/settings.json`, `config/.aiexclude`, `docker-compose.yml:58-62`,
    `105-110`).
-6. **High** — Missing git protections in the main compose file and git metadata
-   gaps (`docker-compose.yml:46-54`, `scripts/git-integrity-check.sh`).
-7. **High** — Secret hiding misses common secret locations
+7. **High — DONE (best effort patterns; symlinks fail closed)** — Secret hiding misses common secret locations
    (`scripts/vibe.sh:147-161`, `scripts/opencode.sh:126-142`).
-8. **High** — Network rules have gaps and trust `OLLAMA_HOSTS`
+8. **High — DONE** — Network rules have gaps and trust `OLLAMA_HOSTS`
    (`entrypoint.sh:115-172`).
-9. **High** — Main container lacks `no-new-privileges` and has writable
-   host-side shared state (`docker-compose.yml:84-102`, `131-149`).
-10. **High** — Published ports listen on every host interface, so anything an
+9. **High — DONE** — Main container has writable host-side shared state
+   (`docker-compose.yml:84-102`, `131-149`). The real risk is shared Hugging
+   Face cache, Cortex memory, and venvs; `no-new-privileges` is a documented
+   sshd trade-off, and `cap_drop: ALL` already drops the bounding set.
+10. **High — DONE** — Published ports listen on every host interface, so anything an
     agent serves is reachable from the LAN (`docker-compose.yml:24-27`).
-11. **Medium** — Persistent agent configuration is writable and insufficiently
-    sanitized (`scripts/vibe.sh:61-69`, `scripts/opencode.sh:61-88`).
-12. **Medium** — Vibe's fail-closed check is narrow
-    (`scripts/vibe.sh:75-100`).
-13. **Medium** — Supply-chain and build hardening (`Dockerfile`).
-14. **Medium** — `entrypoint.sh` registers an MCP server from an agent-writable
-    path (`entrypoint.sh:192-196`).
-15. **Medium** — Normal start can leave an old image running
-    (`scripts/start.sh:33-39`).
-16. **Low** — Documentation drift (`SPEC.md`).
+    Decision: remove the web port range; this item is closed once that is done.
+11. **High — DONE** — Persistent OpenCode configuration is writable and insufficiently
+    sanitized (`scripts/opencode.sh:61-88`). Vibe's config is overwritten from
+    the host at every launch, so the Vibe persistence claim was dropped.
+
+**LOW**
+
+12. **Low** — Vibe's fail-closed check is narrow
+    (`scripts/vibe.sh:75-100`). Proposed drop as a security finding: tool
+    denylists are not a boundary against Bash.
+13. **Low** — Supply-chain and build hardening (`Dockerfile`). Real build-time
+    risk, but hygiene rather than a live runtime agent path.
+14. **Low** — `entrypoint.sh` registers an MCP server from an agent-writable
+    path (`entrypoint.sh:192-196`). Proposed drop as a security finding: it
+    runs as the same `claude` user, and the path likely does not exist.
+15. **Low** — Normal start can leave an old image running
+    (`scripts/start.sh:33-39`). Operational risk; security fixes may be inactive.
+16. **Low** — Documentation drift (`SPEC.md`). Proposed drop from the security
+    list and tracking as documentation work.
 
 The latest pass merged runtime evidence into existing items and added items 1
-and 15. See "Checked and holding" at the end for what held up.
+and 15. The earlier Medium/lower items are now folded into the three-level
+taxonomy above. See "Checked and holding" at the end for what held up.
 
 ## Critical
 
 ### 1. A writable `agentsafe` repository exposes host launchers and Compose config
+
+**Status: DONE (2026-12-29).** `scripts/vibe.sh`, `scripts/opencode.sh`, and
+`scripts/mount-project.sh` now source `scripts/project-guard.sh` and reject
+`agentsafe` and symlink aliases that resolve to it. Covered by
+`tests/test-01-protected-projects.sh`.
 
 `scripts/vibe.sh:45-53` accepts `agentsafe` as a project, and
 `scripts/vibe.sh:117-126` and `scripts/opencode.sh:98-107` mount each named
@@ -63,6 +94,13 @@ or run agents against a separate copy/worktree. Add a regression test that
 host-side control files are not writable.
 
 ### 2. Root entrypoint executes binaries from a directory the agent owns
+
+**Status: DONE (2026-12-29).** The Dockerfile no longer puts
+`/home/claude/.venv/bin` on the image `PATH`; the venv is added for the
+`claude` user via `/etc/profile.d/agentsafe-venv.sh`, `.bashrc`, and the
+entrypoint's dropped-privilege exec. `entrypoint.sh` sets a root-only
+`SAFE_PATH` and invokes root commands by absolute path. Covered by
+`tests/test-02-root-path.sh`.
 
 `Dockerfile:121-128` sets:
 
@@ -86,6 +124,11 @@ process.
 
 ### 3. Root entrypoint follows symlinks created by the agent
 
+**Status: DONE (2026-12-29).** `entrypoint.sh` now replaces symlinks for managed
+directories instead of following them, uses `chown -h`, and seeds credential and
+JSON files with root-side temp files plus atomic `mv`, so a planted symlink is
+replaced rather than written through. Covered by `tests/test-03-symlinks.sh`.
+
 `entrypoint.sh:15-37` and `46-80` run `chown`, `chmod`, `cp`, and shell
 redirection on paths under `/home/claude`, which the agent owns.
 
@@ -105,6 +148,13 @@ Concrete chains:
 anything under an agent-writable tree after the first run.
 
 ### 4. Project `.envrc` values become dangerous environment variables for root and the agent
+
+**Status: DONE (2026-12-29).** Launchers parse `KEY=value` lines into a private
+mode-600 temp file mounted read-only at `/run/agentsafe-env`; the root
+entrypoint never reads it. `scripts/agentsafe-run`, installed in the image and
+executed only after `gosu claude`, loads the values as the agent user.
+`entrypoint.sh` also unsets dangerous interpreter/loader variables. Covered by
+`tests/test-04-project-env.sh`.
 
 `scripts/vibe.sh:164-175` and `scripts/opencode.sh:145-156` pass any
 `KEY=value` line from a project's `.envrc` through `--env-from-file`.
@@ -141,6 +191,17 @@ dangerous variables).
 
 ### 5. Main-container credentials are readable by the agent
 
+**Status: DONE (2026-12-29), with residual risks.** Secret seeds moved out of
+`~/projects/agentsafe/config` to `~/.config/agentsafe`; Compose, `start.sh`, and
+`setup-host.sh` use the new directory and warn when seeds are not root-owned
+mode 600. The main container masks `memoize/.env`, `yt-queue/.env`, and
+`fintools/.envrc` with `/dev/null`. `settings.json` and `.aiexclude` include
+explicit seed/credential names as convenience only. Covered by
+`tests/test-05-credentials.sh`. The live credential copies and `env_file`
+values remain readable by the main-container agent process; scope and rotate
+those credentials on the host (see the secrets checklist kept outside the
+repo note).
+
 The main container mounts `.credentials-seed.json` and
 `.git-credentials-seed` read-only, then copies them to agent-owned files.
 Because the container UID matches the host UID, mounted files owned by the host
@@ -174,6 +235,14 @@ process. At minimum, add explicit denylist entries for `.credentials*`,
 as a boundary against Bash.
 
 ### 6. Missing git protections in the main compose file
+
+**Status: DONE (2026-12-29).** Throwaway launchers and `mount-project.sh` now
+mount the whole `.git` directory read-only and reject `.git` files, symlinks,
+and `commondir`. The main compose file mounts whole `.git` read-only for
+`oracle`, `memoize`, `fintools`, `yt-queue`, and `LLM-caddy`. The host integrity
+script disables fsmonitor/hooks/repo config and JSON-encodes the Slack payload.
+Covered by `tests/test-06-git-protection.sh`. Agents can edit files but cannot
+stage, commit, or change branches inside the sandbox; commit from the host.
 
 `docker-compose.yml:46-54` mounts `fintools`, `edgaR`, and `SS-caddy` writable
 without the read-only `.git/hooks` and `.git/config` overrides used for the
@@ -216,6 +285,14 @@ the missing `.git` mounts for the three main-container projects.
 
 ### 7. Secret hiding misses several common secret locations
 
+**Status: DONE (2026-12-29).** Shared `scripts/secret-hiding.sh` broadens the
+filename/path patterns (cloud credentials, package auth files, key stores,
+`secrets.*`, `token`, `.git/config`), stops pruning `.git`/`.venv`/`node_modules`,
+and rejects secret-named symlinks plus symlinks escaping a writable project.
+Covered by `tests/test-07-secret-hiding.sh`. Filename matching remains best
+effort; the stronger protection is not mounting projects/secrets you do not
+need.
+
 `scripts/vibe.sh:147-161` and `scripts/opencode.sh:126-142` hide only a short
 filename list and prune `node_modules`, `.git`, `__pycache__`, `.venv*`,
 `venv`, and `*-venv` from the scan.
@@ -244,6 +321,14 @@ commit and the real config/hooks risk is high.
 
 ### 8. Network rules have gaps and trust the OLLAMA_HOSTS format
 
+**Status: DONE (2026-12-29).** `entrypoint.sh` strictly validates
+`OLLAMA_HOSTS` as exact IPv4 addresses with optional ports 1-65535, fails
+closed on malformed values, fixes the exported first-host URL, adds
+CGNAT/multicast/broadcast/unspecified IPv4 drops and IPv6 multicast/NAT64
+drops, and exits if `iptables`/`ip6tables` is missing. Covered by
+`tests/test-08-network-rules.sh`. Outbound public HTTPS remains allowed, so
+this limits LAN reachability, not internet exfiltration.
+
 `entrypoint.sh:115-172`:
 
 - The allow rule accepts an arbitrary CIDR in `_IP` and an arbitrary port, and
@@ -269,6 +354,14 @@ findings must be fixed first.
 
 ### 9. Main container has no `no-new-privileges` and writable host-side shared state
 
+**Status: DONE (2026-12-29).** Hugging Face cache and Cortex memory now live
+under container-private `data/` directories, not `~/.cache/huggingface` or
+`~/.claude-cortex`. Shared `data/venvs` is gone; the main compose file and both
+launchers mount only named projects' venv directories. `no-new-privileges`
+remains a documented sshd trade-off. Covered by `tests/test-09-shared-state.sh`.
+Host-side Cortex entries now need a deliberate copy/sync step; cached HF models
+will be downloaded again into the container cache.
+
 The main service omits `security_opt: no-new-privileges` (present on the
 throwaway services). Setuid-root binaries combined with the missing capability
 bounding-set protections are a defense-in-depth gap.
@@ -291,6 +384,10 @@ container's remaining need for setuid.
 
 ### 10. Published ports listen on every host interface
 
+**Status: DONE (2026-12-29).** Removed the `8025-8050` web port range from both
+compose files, the Dockerfile `EXPOSE`, `start.sh` reporting, and SPEC. Only
+SSH `2222` remains published. Covered by `tests/test-10-web-ports.sh`.
+
 `docker-compose.yml:24-27` publishes `2222` and `8025-8050` without a host IP,
 so Docker binds them on `0.0.0.0` on the WSL host. Checked from inside a
 session container: an agent can bind `0.0.0.0:8030`. Anything an agent starts
@@ -308,6 +405,15 @@ state explicitly in the README whether SSH is meant to be LAN-wide.
 ## Medium / lower
 
 ### 11. Persistent agent configuration is writable and insufficiently sanitized
+
+**Status: DONE (2026-12-29).** `scripts/opencode.sh` now generates a fresh
+sanitized config directory from `~/.config/opencode` on every launch, mounts it
+read-only at `/home/claude/.config/opencode`, and removes it on exit. Secret
+fields and auth headers are stripped recursively from `opencode.json` and
+`cli.json`; other files such as `service.json` are not copied. OpenCode state
+in `data/opencode-data` still persists. Covered by
+`tests/test-11-opencode-config.sh`. Edit `~/.config/opencode/opencode.json` on
+the host; changes made inside a session no longer persist.
 
 `scripts/opencode.sh:61-88` seeds `opencode.json` once and copies `cli.json`
 verbatim with no secret stripping. `data/opencode-config` is mounted read-write

@@ -1,6 +1,10 @@
-# Prevent Claude from reading sensitive files
+# Convenience for Claude file tools only; Bash/Codex are not bound by this.
 .credentials.json
+.credentials-seed.json
+.credentials*
 .git-credentials
+.git-credentials-seed
+.git-credentials*
 git-credentials
 authorized_keys
 *.pem

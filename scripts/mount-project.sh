@@ -13,7 +13,11 @@
 
 set -euo pipefail
 
-COMPOSE_FILE="$(cd "$(dirname "$0")/.." && pwd)/docker-compose.yml"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/project-guard.sh"
+source "$SCRIPT_DIR/git-guard.sh"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+COMPOSE_FILE="${REPO_DIR}/docker-compose.yml"
 PROJECTS_DIR="$HOME/projects"
 
 usage() {
@@ -31,19 +35,23 @@ PROJECT="$1"
 ACTION="${2:-status}"
 
 # Validate project exists on host
-if [[ ! -d "$PROJECTS_DIR/$PROJECT" ]]; then
+if [[ "$PROJECT" == */* || "$PROJECT" == .* || ! -d "$PROJECTS_DIR/$PROJECT" ]]; then
     echo "Error: project '$PROJECT' not found in $PROJECTS_DIR/"
     exit 1
 fi
+if project_is_protected "$PROJECTS_DIR" "$PROJECT"; then
+    echo "Error: project '$PROJECT' is host-control code and cannot be mounted writable" >&2
+    exit 1
+fi
+git_layout_is_safe "$PROJECTS_DIR/$PROJECT" || exit 1
 
 # The mount line we're looking for / adding
 MOUNT_LINE="      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}"
-
-# In git repos, hooks and config stay read-only so the agent can't plant
-# code that runs when git is used on the host
-GIT_LINES=()
+GIT_MOUNT_LINE="      - ~/projects/${PROJECT}/.git:/workspace/projects/${PROJECT}/.git:ro"
+VENV_MOUNT_LINE="      - ./data/venvs/${PROJECT}:/home/claude/venvs/${PROJECT}"
+OLD_GIT_LINES=()
 for _path in .git/hooks .git/config; do
-    GIT_LINES+=("      - ~/projects/${PROJECT}/${_path}:/workspace/projects/${PROJECT}/${_path}:ro")
+    OLD_GIT_LINES+=("      - ~/projects/${PROJECT}/${_path}:/workspace/projects/${PROJECT}/${_path}:ro")
 done
 
 # Check current state
@@ -52,13 +60,13 @@ is_rw() {
 }
 
 has_git_protection() {
-    grep -qF "${GIT_LINES[0]}" "$COMPOSE_FILE" 2>/dev/null
+    grep -qF "$GIT_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
 }
 
 case "$ACTION" in
     status)
         if is_rw && has_git_protection; then
-            echo "$PROJECT: rw (explicit override, .git/hooks and .git/config read-only)"
+            echo "$PROJECT: rw (explicit override, .git read-only)"
         elif is_rw; then
             echo "$PROJECT: rw (explicit override)"
         else
@@ -72,13 +80,15 @@ case "$ACTION" in
             exit 0
         fi
 
-        # Lines to insert: the rw mount, plus the read-only git mounts for repos
+        # Lines to insert: the rw mount, plus the whole read-only .git for repos
         INSERT_FILE="$(mktemp)"
         trap 'rm -f "$INSERT_FILE"' EXIT
         printf '%s\n' "$MOUNT_LINE" > "$INSERT_FILE"
-        if [[ -d "$PROJECTS_DIR/$PROJECT/.git/hooks" && -f "$PROJECTS_DIR/$PROJECT/.git/config" ]]; then
-            printf '%s\n' "${GIT_LINES[@]}" >> "$INSERT_FILE"
+        if [[ -d "$PROJECTS_DIR/$PROJECT/.git" ]]; then
+            printf '%s\n' "$GIT_MOUNT_LINE" >> "$INSERT_FILE"
         fi
+        mkdir -p "${REPO_DIR}/data/venvs/${PROJECT}"
+        printf '%s\n' "$VENV_MOUNT_LINE" >> "$INSERT_FILE"
 
         # Insert after the "Use scripts/mount-project.sh" comment
         # (| as the sed delimiter, since the marker contains slashes)
@@ -106,7 +116,7 @@ case "$ACTION" in
         fi
 
         # Remove the mount line and any git mounts (escape special chars for sed)
-        for _line in "$MOUNT_LINE" "${GIT_LINES[@]}"; do
+        for _line in "$MOUNT_LINE" "$GIT_MOUNT_LINE" "$VENV_MOUNT_LINE" "${OLD_GIT_LINES[@]}"; do
             ESCAPED=$(printf '%s\n' "$_line" | sed 's/[[\.*^$()+?{|]/\\&/g')
             sed -i "\|${ESCAPED}|d" "$COMPOSE_FILE"
         done

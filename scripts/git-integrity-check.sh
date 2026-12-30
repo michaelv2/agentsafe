@@ -26,16 +26,23 @@ for dir in "$PROJECTS_DIR"/*/; do
 
     project="$(basename "$dir")"
 
-    # Get short status (untracked + modified + staged)
-    status="$(git -C "$dir" status --short 2>/dev/null)" || continue
+    # Never let repo metadata run code on the host: disable fsmonitor/hooks and
+    # ignore user/system config plus excludes/attributes files from the repo.
+    status="$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0 \
+        git --no-optional-locks -C "$dir" \
+        -c core.fsmonitor=false \
+        -c core.hooksPath=/dev/null \
+        -c core.excludesFile=/dev/null \
+        -c core.attributesFile=/dev/null \
+        status --short 2>/dev/null)" || continue
 
     if [[ -n "$status" ]]; then
         # Count changes
-        count="$(echo "$status" | wc -l | tr -d ' ')"
-        dirty_repos+="• *${project}* — ${count} change(s)\n"
-        dirty_repos+="$(echo "$status" | head -5 | sed 's/^/    /')\n"
+        count="$(printf '%s\n' "$status" | wc -l | tr -d ' ')"
+        dirty_repos+="• *${project}* — ${count} change(s)"$'\n'
+        dirty_repos+="$(printf '%s\n' "$status" | head -5 | sed 's/^/    /')"$'\n'
         if [[ "$count" -gt 5 ]]; then
-            dirty_repos+="    ... and $((count - 5)) more\n"
+            dirty_repos+="    ... and $((count - 5)) more"$'\n'
         fi
     fi
 done
@@ -45,15 +52,18 @@ if [[ -z "$dirty_repos" ]]; then
     exit 0
 fi
 
-message=":warning: *AgentSafe Integrity Check*\nUncommitted changes detected in ~/projects:\n\n${dirty_repos}"
+message=":warning: *AgentSafe Integrity Check*
+Uncommitted changes detected in ~/projects:
+
+${dirty_repos}"
 
 # Post to Slack if webhook is configured
 if [[ -n "$SLACK_WEBHOOK" ]]; then
-    payload="$(printf '{"text": "%s"}' "$message")"
+    payload="$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$message")"
     curl -sS -X POST -H 'Content-type: application/json' \
         --data "$payload" \
         "$SLACK_WEBHOOK" >/dev/null 2>&1
 else
     # No webhook — print to stdout (useful for manual runs / cron mail)
-    printf '%b\n' "$message"
+    printf '%s' "$message"
 fi

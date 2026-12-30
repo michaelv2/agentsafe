@@ -22,7 +22,6 @@ services:
     # --- Ports ---
     ports:
       - "2222:22"           # SSH access from external devices
-      - "8025-8050:8025-8050"  # Web app serving range
 
     # --- Volumes ---
     volumes:
@@ -35,20 +34,19 @@ services:
       # Active development overrides (rw) — inner mounts take precedence
       # Use scripts/mount-project.sh to add/remove projects, or add manually:
       # - ~/projects/my-project:/workspace/projects/my-project
-      # For git repos, also keep hooks and config read-only so the agent can't
-      # plant code that runs when git is used on the host:
-      # - ~/projects/my-project/.git/hooks:/workspace/projects/my-project/.git/hooks:ro
-      # - ~/projects/my-project/.git/config:/workspace/projects/my-project/.git/config:ro
+      # For git repos, mount the whole .git directory read-only so the agent
+      # cannot plant metadata that runs commands when git is used on the host:
+      # - ~/projects/my-project/.git:/workspace/projects/my-project/.git:ro
+      # Hide project secret files (repeat for each rw project):
+      # - /dev/null:/workspace/projects/my-project/.env:ro
+      # - /dev/null:/workspace/projects/my-project/.envrc:ro
 
-      # Claude OAuth credentials — mounted read-only to a staging path;
-      # entrypoint copies to the writable location so CLI can refresh tokens
-      - ./config/.credentials.json:/home/claude/.claude/.credentials-seed.json:ro
-
-      # GitHub machine user credentials — read-only
-      - ./config/git-credentials:/home/claude/.git-credentials:ro
-
-      # SSH authorized keys for remote access — read-only
-      - ./config/authorized_keys:/home/claude/.ssh/authorized_keys:ro
+      # Secret seeds live outside ~/projects so the read-only project mount cannot
+      # expose them. Prefer root:root 600 on the host so only the root entrypoint
+      # can read the seed; the entrypoint copies it for the claude user.
+      - ${HOME}/.config/agentsafe/.credentials.json:/home/claude/.claude/.credentials-seed.json:ro
+      - ${HOME}/.config/agentsafe/git-credentials:/home/claude/.git-credentials-seed:ro
+      - ${HOME}/.config/agentsafe/authorized_keys:/home/claude/.ssh/authorized_keys:ro
 
       # Hardened sshd config — read-only
       - ./config/sshd_config:/etc/ssh/sshd_config:ro
@@ -69,17 +67,20 @@ services:
       # .aiexclude — read-only
       - ./config/.aiexclude:/home/claude/.claude/.aiexclude:ro
 
-      # Per-project container virtualenvs (agentsafe-venv) — persist across rebuilds
-      - ./data/venvs:/home/claude/venvs
+      # Per-project container virtualenvs (agentsafe-venv) — mount one per project, e.g.:
+      # - ./data/venvs/my-project:/home/claude/venvs/my-project
 
-      # Cortex memory — runtime (read-only) and shared data (read-write)
+      # HuggingFace cache — container-private, never the host's cache:
+      # - ./data/huggingface-cache:/home/claude/.cache/huggingface
+
+      # Cortex memory — runtime (read-only) and container-private data (not host memory)
       # Requires claude-cortex-core to be cloned and built on the host
       # - ~/projects/claude-cortex-core:/opt/cortex:ro
-      # - ~/.claude-cortex:/home/claude/.claude-cortex
+      # - ./data/claude-cortex:/home/claude/.claude-cortex
 
     # --- Environment ---
     env_file:
-      - ./config/.env
+      - ${HOME}/.config/agentsafe/.env
     environment:
       # NVIDIA
       - NVIDIA_VISIBLE_DEVICES=all
@@ -129,11 +130,11 @@ services:
   # --- Vibe (Mistral) sessions --------------------------------------------------
   # One throwaway container per session, started by scripts/vibe.sh, which adds the
   # project mounts: all of ~/projects read-only, the named projects writable (their
-  # .git/hooks and .git/config read-only), secret files and vibe/hide.txt paths empty.
+  # whole .git directory read-only), secret files and vibe/hide.txt paths empty.
   # Run it through vibe.sh, never `docker compose run vibe` directly, so the hiding
   # always comes with the mounts. Unlike the main container: no GPU, ports, SSH,
   # Claude/Codex/GitHub credentials, or LAN access except llm-server's Ollama.
-  # It can commit but not push.
+  # Its .git directory is read-only; edit files and commit from the host.
   # Vibe approves its own tool calls in here, since the container is the boundary.
   vibe:
     profiles: ["vibe"]
@@ -143,8 +144,7 @@ services:
       # Vibe's home: config.toml (a copy of the host's, refreshed by vibe.sh at every launch),
       # AGENTS.md, .env (a Vibe-only Mistral key), sessions
       - ./data/vibe:/home/claude/.vibe
-      # Per-project container virtualenvs (agentsafe-venv), kept between sessions
-      - ./data/venvs:/home/claude/venvs
+      # Per-project container virtualenvs: vibe.sh mounts only the named project's venv dir
       # Your custom Vibe agents and skills (e.g. coder, todo-scout), read-only: edit them on the host
       - ~/.vibe/agents:/home/claude/.vibe/agents:ro
       - ~/.vibe/skills:/home/claude/.vibe/skills:ro
@@ -195,24 +195,21 @@ services:
   # --- OpenCode sessions --------------------------------------------------------
   # One throwaway container per session, started by scripts/opencode.sh, which adds
   # the project mounts: all of ~/projects read-only, the named projects writable
-  # (their .git/hooks and .git/config read-only), secret files and opencode/hide.txt
-  # paths empty. Run it through opencode.sh, never `docker compose run opencode`
-  # directly, so the hiding always comes with the mounts. Unlike the main
-  # container: no GPU, ports, SSH, Claude/Codex/GitHub credentials, or LAN access
-  # except llm-server's Ollama. It can commit but not push.
+  # (their whole .git directory read-only), secret files and opencode/hide.txt
+  # paths empty, and a fresh sanitized read-only config directory. Run it through
+  # opencode.sh, never `docker compose run opencode` directly, so the hiding always
+  # comes with the mounts. Unlike the main container: no GPU, ports, SSH,
+  # Claude/Codex/GitHub credentials, or LAN access except llm-server's Ollama.
   opencode:
     profiles: ["opencode"]
     image: agentsafe:latest
     hostname: agentsafe-opencode
     volumes:
-      # OpenCode's config (opencode.json, cli.json, ...) — seeded from the host
-      # config on first run by opencode.sh with API keys stripped; edit it here
-      # (or re-seed) rather than on the host
-      - ./data/opencode-config:/home/claude/.config/opencode
+      # Config is generated fresh from ~/.config/opencode by opencode.sh and
+      # mounted read-only; OpenCode state below persists across sessions.
       # OpenCode's state (opencode.db, sessions, logs) — persists across sessions
       - ./data/opencode-data:/home/claude/.local/share/opencode
-      # Per-project container virtualenvs (agentsafe-venv), kept between sessions
-      - ./data/venvs:/home/claude/venvs
+      # Per-project container virtualenvs: opencode.sh mounts only the named project's venv dir
       # Your custom commands, read-only: edit them on the host
       - ~/.config/opencode/commands:/home/claude/.config/opencode/commands:ro
       # Shared agent instructions, read-only

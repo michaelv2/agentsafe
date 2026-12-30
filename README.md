@@ -23,19 +23,19 @@ opencode-safe myproject run "fix the test"   # subcommands and options are passe
 
 ### What a session can see
 
-- Every project in `~/projects` is readable at `/workspace/projects`. The projects you name are writable, with `.git/hooks` and `.git/config` read-only so nothing planted there runs when you use git on the host. To write to another project, exit and relaunch with it named.
-- Secrets stay hidden. `.env` and `.envrc` files, keys and credentials files appear empty, and the folders listed in `vibe/hide.txt` or `opencode/hide.txt` appear as empty folders. Both lists are rebuilt at every launch.
-- Each named project's `.envrc` is loaded into the session's environment, so the same file serves direnv on the host and the agent here. Only its `export KEY=value` lines are loaded.
+- Every project in `~/projects` is readable at `/workspace/projects`. The projects you name are writable, with their whole `.git` directory read-only so host git never runs agent-written metadata. Edit files and review diffs; commit and push from the host. To write to another project, exit and relaunch with it named.
+- Secrets stay hidden. `.env` and `.envrc` files, keys and credentials files appear empty, and the folders listed in `vibe/hide.txt` or `opencode/hide.txt` appear as empty folders. Both lists are rebuilt at every launch. Secret-named symlinks and symlinks escaping a writable project are rejected.
+- Each named project's `.envrc` is loaded into the session's environment, so the same file serves direnv on the host and the agent here. Only its `export KEY=value` lines are loaded, after privileges drop inside the container.
 - **Vibe's config is a copy of your host file.** At every launch, `vibe.sh` copies `~/.vibe/config.toml` into the container, so edit the host file. A change made inside the container, such as a `/model` pick, lasts until the next launch. The settings that differ in the container (auto-approve, tool permissions enforced, updates and telemetry off) are `VIBE_*` variables in `docker-compose.yml`; the tool denylists stay in the copied config.
 - There is no GPU, no forwarded ports, no SSH and no host credentials. The only local network address it can reach is Ollama on `llm-server`.
-- The session can commit but not push. Review and push from the host.
+- The session cannot commit or push because `.git` is read-only. Review diffs and commit from the host.
 
 ### Differences between the two
 
 | | `vibe-safe` | `opencode-safe` |
 |---|---|---|
 | Compose service | `vibe` | `opencode` |
-| State kept between runs | `data/vibe` | `data/opencode-config` and `data/opencode-data` |
+| State kept between runs | `data/vibe` | `data/opencode-data` |
 | First-run setup | `vibe-safe <project> --setup` stores a Vibe-only Mistral key | None: the config is seeded from `~/.config/opencode/opencode.json` |
 | Continue the last session | `-c` | `-c` |
 
@@ -47,5 +47,5 @@ opencode-safe myproject run "fix the test"   # subcommands and options are passe
   docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .
   ```
 
-- **API keys are stripped when the config is seeded.** On the first run, the script copies `~/.config/opencode/opencode.json` to `data/opencode-config/opencode.json`, removes every `apiKey` field and rewrites `~/projects` paths to `/workspace/projects`. Cloud providers therefore won't work inside the container; Ollama on `llm-server` is the intended provider. The file is not re-seeded, so edit `data/opencode-config/opencode.json` to change it.
+- **Config is regenerated and sanitized on every launch.** `opencode.sh` reads `~/.config/opencode/opencode.json` and `cli.json`, strips secret fields and auth headers recursively, rewrites `~/projects` paths to `/workspace/projects`, and mounts the generated directory read-only. Edit the host config; changes made inside the container do not persist. Cloud providers won't work inside the container; Ollama on `llm-server` is the intended provider. The old `data/opencode-config` directory is no longer mounted.
 - **Sessions outlive the container.** They are saved in `data/opencode-data`, so `-c` finds the last one after a restart.

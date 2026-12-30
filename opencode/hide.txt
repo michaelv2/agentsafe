@@ -1,5 +1,5 @@
 # Paths under ~/projects that OpenCode sessions (scripts/opencode.sh) see as empty, one per line, relative
 # to ~/projects: a folder shows up as an empty folder, a file as an empty file. Secret files (.env,
 # keys, credentials) are hidden everywhere without being listed here.
-agentsafe/config    # Claude login, GitHub token, API keys
+agentsafe/config    # non-secret config (host secrets live in ~/.config/agentsafe)
 agentsafe/data      # Claude Code transcripts from container sessions; OpenCode's own state

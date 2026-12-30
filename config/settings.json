@@ -11,6 +11,10 @@
     ],
     "deny": [
       "Read(**/.env*)",
+      "Read(**/.credentials*)",
+      "Read(**/.git-credentials*)",
+      "Read(**/.credentials-seed*)",
+      "Read(**/.git-credentials-seed*)",
       "Read(**/*.pem*)",
       "Read(**/*.key*)",
       "Read(**/secrets/**)",

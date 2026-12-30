@@ -6,6 +6,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG_DIR="${PROJECT_DIR}/config"
+SECRETS_DIR="${AGENTSAFE_SECRETS_DIR:-${HOME}/.config/agentsafe}"
 
 echo "=== AgentSafe Host Setup ==="
 echo "Project directory: ${PROJECT_DIR}"
@@ -67,8 +68,10 @@ create_dirs() {
 
     mkdir -p "${PROJECT_DIR}/workspace"
     mkdir -p "${CONFIG_DIR}"
+    mkdir -p "${SECRETS_DIR}"
+    chmod 700 "${SECRETS_DIR}"
 
-    echo "[OK] Directories created"
+    echo "[OK] Directories created (secrets: ${SECRETS_DIR})"
 }
 
 # -------------------------------------------------------------------------
@@ -76,49 +79,49 @@ create_dirs() {
 # -------------------------------------------------------------------------
 create_placeholders() {
     # Claude OAuth credentials placeholder
-    if [ ! -f "${CONFIG_DIR}/.credentials.json" ]; then
-        echo '{}' > "${CONFIG_DIR}/.credentials.json"
-        chmod 600 "${CONFIG_DIR}/.credentials.json"
-        echo "[TODO] ${CONFIG_DIR}/.credentials.json created (placeholder)"
-        echo "       Run 'claude /login' on host, then: cp ~/.claude/.credentials.json ${CONFIG_DIR}/.credentials.json"
+    if [ ! -f "${SECRETS_DIR}/.credentials.json" ]; then
+        echo '{}' > "${SECRETS_DIR}/.credentials.json"
+        chmod 600 "${SECRETS_DIR}/.credentials.json"
+        echo "[TODO] ${SECRETS_DIR}/.credentials.json created (placeholder)"
+        echo "       Run 'claude /login' on host, then: cp ~/.claude/.credentials.json ${SECRETS_DIR}/.credentials.json"
     else
         echo "[OK] .credentials.json already exists"
     fi
 
     # GitHub machine user credentials placeholder
-    if [ ! -f "${CONFIG_DIR}/git-credentials" ]; then
-        cat > "${CONFIG_DIR}/git-credentials" <<'EOF'
+    if [ ! -f "${SECRETS_DIR}/git-credentials" ]; then
+        cat > "${SECRETS_DIR}/git-credentials" <<'EOF'
 # GitHub machine user credentials
 # Format: https://<username>:<fine-grained-PAT>@github.com
 # Example: https://agentsafe-bot:YOUR_FINE_GRAINED_PAT_HERE@github.com
 EOF
-        chmod 600 "${CONFIG_DIR}/git-credentials"
-        echo "[TODO] ${CONFIG_DIR}/git-credentials created (placeholder)"
+        chmod 600 "${SECRETS_DIR}/git-credentials"
+        echo "[TODO] ${SECRETS_DIR}/git-credentials created (placeholder)"
         echo "       Add your machine user PAT in the format shown in the file"
     else
         echo "[OK] git-credentials already exists"
     fi
 
     # Agent API keys placeholder
-    if [ ! -f "${CONFIG_DIR}/.env" ]; then
-        cat > "${CONFIG_DIR}/.env" <<'EOF'
+    if [ ! -f "${SECRETS_DIR}/.env" ]; then
+        cat > "${SECRETS_DIR}/.env" <<'EOF'
 # Agent API keys and secrets
 # Format: KEY=value (no quotes, no spaces around =)
 OPENAI_API_KEY=
 # TAVILY_API_KEY=
 EOF
-        chmod 600 "${CONFIG_DIR}/.env"
-        echo "[TODO] ${CONFIG_DIR}/.env created (placeholder)"
+        chmod 600 "${SECRETS_DIR}/.env"
+        echo "[TODO] ${SECRETS_DIR}/.env created (placeholder)"
         echo "       Add any API keys the agent needs"
     else
         echo "[OK] .env already exists"
     fi
 
     # SSH authorized_keys placeholder
-    if [ ! -f "${CONFIG_DIR}/authorized_keys" ]; then
-        touch "${CONFIG_DIR}/authorized_keys"
-        chmod 644 "${CONFIG_DIR}/authorized_keys"
-        echo "[TODO] ${CONFIG_DIR}/authorized_keys created (empty)"
+    if [ ! -f "${SECRETS_DIR}/authorized_keys" ]; then
+        touch "${SECRETS_DIR}/authorized_keys"
+        chmod 600 "${SECRETS_DIR}/authorized_keys"
+        echo "[TODO] ${SECRETS_DIR}/authorized_keys created (empty)"
         echo "       Add your public key(s) for SSH access"
     else
         echo "[OK] authorized_keys already exists"
@@ -175,10 +178,11 @@ echo ""
 echo "=== Setup Complete ==="
 echo ""
 echo "Next steps:"
-echo "  1. Copy Claude credentials:   cp ~/.claude/.credentials.json ${CONFIG_DIR}/.credentials.json"
-echo "  2. Add GitHub PAT to:         ${CONFIG_DIR}/git-credentials"
-echo "  3. Add SSH public key to:     ${CONFIG_DIR}/authorized_keys"
-echo "  4. Review Codex defaults:     ${CONFIG_DIR}/codex-config.toml"
-echo "  5. Build the image:           docker build --build-arg CLAUDE_UID=$(id -u) --build-arg CLAUDE_GID=$(id -g) -t agentsafe:latest ${PROJECT_DIR}"
-echo "  6. Launch:                    docker compose -f ${PROJECT_DIR}/docker-compose.yml up -d"
+echo "  1. Copy Claude credentials:   cp ~/.claude/.credentials.json ${SECRETS_DIR}/.credentials.json"
+echo "  2. Add GitHub PAT to:         ${SECRETS_DIR}/git-credentials"
+echo "  3. Add SSH public key to:     ${SECRETS_DIR}/authorized_keys"
+echo "  4. Restrict seeds to root:    sudo chown root:root ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials ${SECRETS_DIR}/authorized_keys && sudo chmod 600 ${SECRETS_DIR}/.credentials.json ${SECRETS_DIR}/git-credentials ${SECRETS_DIR}/authorized_keys"
+echo "  5. Review Codex defaults:     ${CONFIG_DIR}/codex-config.toml"
+echo "  6. Build the image:           docker build --build-arg CLAUDE_UID=$(id -u) --build-arg CLAUDE_GID=$(id -g) -t agentsafe:latest ${PROJECT_DIR}"
+echo "  7. Launch:                    docker compose -f ${PROJECT_DIR}/docker-compose.yml up -d"
 echo ""

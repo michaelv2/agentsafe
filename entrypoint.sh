@@ -1,218 +1,324 @@
 #!/bin/bash
 set -e
 
+# Root startup must not search agent-writable directories. Every root command
+# below uses an absolute path; only the dropped-privilege process gets the venv
+# on PATH.
+SAFE_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="$SAFE_PATH"
+
 CLAUDE_USER="claude"
+CLAUDE_GROUP="${CLAUDE_GROUP:-${CLAUDE_USER}}"
 CLAUDE_HOME="/home/${CLAUDE_USER}"
+IPTABLES_BIN="/usr/sbin/iptables"
+IP6TABLES_BIN="/usr/sbin/ip6tables"
 
 # =============================================================================
-# 1. Fix ownership and permissions on mounted volumes
+# Managed paths: never follow agent-created symlinks and replace atomically
 # =============================================================================
 
-# Workspace directory (bind-mounted from host, may arrive as root-owned)
-chown ${CLAUDE_USER}:${CLAUDE_USER} /workspace
+ensure_dir() {
+    local path="$1" mode="${2:-}"
 
-# .ssh directory and authorized_keys
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.ssh"
-chmod 700 "${CLAUDE_HOME}/.ssh"
-# authorized_keys is mounted read-only; ownership fix is best-effort
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.ssh/authorized_keys" 2>/dev/null || true
-
-# .claude directory
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.claude"
-chmod 700 "${CLAUDE_HOME}/.claude"
-
-# .claude/projects and usage-data — persisted across rebuilds (bind-mounted from host)
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.claude/projects" 2>/dev/null || true
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_HOME}/.claude/usage-data" 2>/dev/null || true
-
-# Vibe's home, OpenCode's config/state, and the per-project container
-# virtualenvs (data/vibe, data/opencode-config, data/opencode-data, data/venvs)
-for _dir in "${CLAUDE_HOME}/.vibe" "${CLAUDE_HOME}/.config" \
-            "${CLAUDE_HOME}/.config/opencode" "${CLAUDE_HOME}/.local" \
-            "${CLAUDE_HOME}/.local/share" "${CLAUDE_HOME}/.local/share/opencode" \
-            "${CLAUDE_HOME}/venvs"; do
-    if [ -d "${_dir}" ]; then
-        chown ${CLAUDE_USER}:${CLAUDE_USER} "${_dir}"
+    if [ -L "${path}" ]; then
+        /usr/bin/unlink -- "${path}" 2>/dev/null || /usr/bin/rm -f -- "${path}"
+    elif [ -e "${path}" ] && [ ! -d "${path}" ]; then
+        /usr/bin/rm -f -- "${path}"
     fi
-done
-
-# =============================================================================
-# 2. Copy OAuth credentials to a writable location for token refresh
-# =============================================================================
-
-CRED_SEED="${CLAUDE_HOME}/.claude/.credentials-seed.json"
-CRED_LIVE="${CLAUDE_HOME}/.claude/.credentials.json"
-
-if [ -f "${CRED_SEED}" ]; then
-    cp "${CRED_SEED}" "${CRED_LIVE}"
-    chown ${CLAUDE_USER}:${CLAUDE_USER} "${CRED_LIVE}"
-    chmod 600 "${CRED_LIVE}"
-    echo "[agentsafe] OAuth credentials seeded (writable copy for token refresh)"
-else
-    echo "[agentsafe] WARNING: No credentials seed found at ${CRED_SEED}"
-fi
-
-# =============================================================================
-# 3. Seed Claude CLI state (disable auto-updates; can't work in container)
-# =============================================================================
-
-CLAUDE_JSON="${CLAUDE_HOME}/.claude/.claude.json"
-if [ ! -f "${CLAUDE_JSON}" ]; then
-    echo '{"autoUpdates":false}' > "${CLAUDE_JSON}"
-else
-    # Merge autoUpdates into existing file if not already set
-    if ! grep -q '"autoUpdates"' "${CLAUDE_JSON}"; then
-        tmp=$(jq '. + {"autoUpdates":false}' "${CLAUDE_JSON}") && echo "$tmp" > "${CLAUDE_JSON}"
+    if [ ! -d "${path}" ]; then
+        /usr/bin/mkdir -p -- "${path}"
     fi
-fi
-chown ${CLAUDE_USER}:${CLAUDE_USER} "${CLAUDE_JSON}"
+    # -h: if a link appeared, change the link itself, never its target.
+    /usr/bin/chown -h "${CLAUDE_USER}:${CLAUDE_GROUP}" "${path}" 2>/dev/null || true
+    if [ -n "${mode}" ]; then
+        /usr/bin/chmod "${mode}" "${path}"
+    fi
+}
 
-# =============================================================================
-# 4. Copy git credentials to a writable location for credential-store
-# =============================================================================
+seed_secret_file() {
+    local seed="$1" live="$2" dir tmp
 
-GIT_CRED_SEED="${CLAUDE_HOME}/.git-credentials-seed"
-GIT_CRED_LIVE="${CLAUDE_HOME}/.git-credentials"
+    [ -f "${seed}" ] && [ ! -L "${seed}" ] || return 1
+    dir="$(dirname -- "${live}")"
+    tmp="$(/usr/bin/mktemp "${dir}/.agentsafe-tmp.XXXXXX")"
+    if ! /usr/bin/cp -- "${seed}" "${tmp}"; then
+        /usr/bin/rm -f -- "${tmp}"
+        return 1
+    fi
+    /usr/bin/chown "${CLAUDE_USER}:${CLAUDE_GROUP}" "${tmp}"
+    /usr/bin/chmod 600 "${tmp}"
+    if [ -d "${live}" ] && [ ! -L "${live}" ]; then
+        /usr/bin/rm -rf -- "${live}"
+    fi
+    # rename replaces an existing symlink itself instead of writing through it
+    /usr/bin/mv -f -- "${tmp}" "${live}"
+}
 
-if [ -f "${GIT_CRED_SEED}" ]; then
-    cp "${GIT_CRED_SEED}" "${GIT_CRED_LIVE}"
-    chown ${CLAUDE_USER}:${CLAUDE_USER} "${GIT_CRED_LIVE}"
-    chmod 600 "${GIT_CRED_LIVE}"
-    echo "[agentsafe] Git credentials seeded (writable copy for credential-store)"
-else
-    echo "[agentsafe] WARNING: No git credentials seed found at ${GIT_CRED_SEED}"
-fi
+ensure_claude_json() {
+    local path="$1" tmp
 
-# =============================================================================
-# 5. Configure git for the machine user (HTTPS credential helper)
-# =============================================================================
+    if [ -L "${path}" ]; then
+        /usr/bin/rm -f -- "${path}"
+    elif [ -d "${path}" ]; then
+        /usr/bin/rm -rf -- "${path}"
+    elif [ -e "${path}" ] && [ ! -f "${path}" ]; then
+        /usr/bin/rm -f -- "${path}"
+    fi
 
-gosu ${CLAUDE_USER} git config --global credential.helper "store --file=${CLAUDE_HOME}/.git-credentials"
-gosu ${CLAUDE_USER} git config --global user.name "${GIT_AUTHOR_NAME:-agentsafe-bot}"
-gosu ${CLAUDE_USER} git config --global user.email "${GIT_AUTHOR_EMAIL:-agentsafe-bot@users.noreply.github.com}"
+    if [ ! -f "${path}" ]; then
+        tmp="$(/usr/bin/mktemp "$(dirname -- "${path}")/.claude-json.XXXXXX")"
+        /usr/bin/printf '%s\n' '{"autoUpdates":false}' > "${tmp}"
+    elif ! /usr/bin/grep -q '"autoUpdates"' "${path}"; then
+        tmp="$(/usr/bin/mktemp "$(dirname -- "${path}")/.claude-json.XXXXXX")"
+        if ! /usr/bin/jq '. + {"autoUpdates":false}' "${path}" > "${tmp}"; then
+            /usr/bin/rm -f -- "${tmp}"
+            return 1
+        fi
+    else
+        /usr/bin/chown -h "${CLAUDE_USER}:${CLAUDE_GROUP}" "${path}"
+        /usr/bin/chmod 600 "${path}"
+        return 0
+    fi
 
-# Rewrite SSH GitHub URLs to HTTPS so the PAT credential helper is used,
-# without modifying the actual remote (which is bind-mounted from the host).
-gosu ${CLAUDE_USER} git config --global url."https://github.com/".insteadOf "git@github.com:"
+    /usr/bin/chown "${CLAUDE_USER}:${CLAUDE_GROUP}" "${tmp}"
+    /usr/bin/chmod 600 "${tmp}"
+    /usr/bin/mv -f -- "${tmp}" "${path}"
+}
 
-# =============================================================================
-# 6. Network egress rules — block LAN, allow internet + Ollama
-# =============================================================================
+prepare_managed_paths() {
+    # Workspace directory (bind-mounted from host, may arrive as root-owned)
+    ensure_dir /workspace
+
+    # .ssh directory; authorized_keys is mounted read-only, ownership is best-effort
+    ensure_dir "${CLAUDE_HOME}/.ssh" 700
+    /usr/bin/chown -h "${CLAUDE_USER}:${CLAUDE_GROUP}" "${CLAUDE_HOME}/.ssh/authorized_keys" 2>/dev/null || true
+
+    ensure_dir "${CLAUDE_HOME}/.claude" 700
+    ensure_dir "${CLAUDE_HOME}/.claude/projects"
+    ensure_dir "${CLAUDE_HOME}/.claude/usage-data"
+
+    # Vibe's home, OpenCode's config/state, and per-project container virtualenvs
+    local dir
+    for dir in "${CLAUDE_HOME}/.vibe" "${CLAUDE_HOME}/.config" \
+               "${CLAUDE_HOME}/.config/opencode" "${CLAUDE_HOME}/.local" \
+               "${CLAUDE_HOME}/.local/share" "${CLAUDE_HOME}/.local/share/opencode" \
+               "${CLAUDE_HOME}/venvs"; do
+        ensure_dir "${dir}"
+    done
+}
+
+main() {
+    # Ignore dangerous interpreter/loader variables even if something up the
+    # stack sets them; project .envrc values are loaded only after the user drop.
+    local unsafe
+    for unsafe in BASH_ENV ENV CDPATH LD_PRELOAD LD_AUDIT LD_DEBUG LD_PROFILE \
+                  NODE_OPTIONS PYTHONHOME PYTHONPATH PYTHONSTARTUP PERL5OPT RUBYOPT; do
+        unset "${unsafe}" 2>/dev/null || true
+    done
+
+    # =========================================================================
+    # 1. Fix ownership and permissions on mounted volumes
+    # =========================================================================
+    prepare_managed_paths
+
+    # =========================================================================
+    # 2. Copy OAuth credentials to a writable location for token refresh
+    # =========================================================================
+    local cred_seed="${CLAUDE_HOME}/.claude/.credentials-seed.json"
+    local cred_live="${CLAUDE_HOME}/.claude/.credentials.json"
+
+    if [ -L "${cred_seed}" ]; then
+        echo "[agentsafe] WARNING: refusing symlink credentials seed ${cred_seed}"
+    elif [ -f "${cred_seed}" ]; then
+        seed_secret_file "${cred_seed}" "${cred_live}"
+        echo "[agentsafe] OAuth credentials seeded (writable copy for token refresh)"
+    else
+        echo "[agentsafe] WARNING: No credentials seed found at ${cred_seed}"
+    fi
+
+    # =========================================================================
+    # 3. Seed Claude CLI state (disable auto-updates; can't work in container)
+    # =========================================================================
+    local claude_json="${CLAUDE_HOME}/.claude/.claude.json"
+    ensure_claude_json "${claude_json}"
+
+    # =========================================================================
+    # 4. Copy git credentials to a writable location for credential-store
+    # =========================================================================
+    local git_cred_seed="${CLAUDE_HOME}/.git-credentials-seed"
+    local git_cred_live="${CLAUDE_HOME}/.git-credentials"
+
+    if [ -L "${git_cred_seed}" ]; then
+        echo "[agentsafe] WARNING: refusing symlink git credentials seed ${git_cred_seed}"
+    elif [ -f "${git_cred_seed}" ]; then
+        seed_secret_file "${git_cred_seed}" "${git_cred_live}"
+        echo "[agentsafe] Git credentials seeded (writable copy for credential-store)"
+    else
+        echo "[agentsafe] WARNING: No git credentials seed found at ${git_cred_seed}"
+    fi
+
+    # =========================================================================
+    # 5. Configure git for the machine user (HTTPS credential helper)
+    # =========================================================================
+    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global credential.helper "store --file=${CLAUDE_HOME}/.git-credentials"
+    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.name "${GIT_AUTHOR_NAME:-agentsafe-bot}"
+    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global user.email "${GIT_AUTHOR_EMAIL:-agentsafe-bot@users.noreply.github.com}"
+
+    # Rewrite SSH GitHub URLs to HTTPS so the PAT credential helper is used,
+    # without modifying the actual remote (which is bind-mounted from the host).
+    /usr/bin/gosu ${CLAUDE_USER} /usr/bin/git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+    # =========================================================================
+    # 6. Network egress rules — block LAN, allow internet + Ollama
+    # =========================================================================
+    if [ ! -x "${IPTABLES_BIN}" ]; then
+        echo "[agentsafe] ERROR: iptables not available at ${IPTABLES_BIN}" >&2
+        exit 1
+    fi
+    apply_network_rules
+    echo "[agentsafe] IPv4 network egress rules applied"
+
+    if [ ! -x "${IP6TABLES_BIN}" ]; then
+        echo "[agentsafe] ERROR: ip6tables not available at ${IP6TABLES_BIN}" >&2
+        exit 1
+    fi
+    apply_network_rules_ipv6
+    echo "[agentsafe] IPv6 network egress rules applied"
+
+    # =========================================================================
+    # 7. Register Cortex MCP memory server (if available in workspace)
+    # =========================================================================
+    local cortex_index="/workspace/claude-cortex-core/dist/index.js"
+    if [ -f "${cortex_index}" ]; then
+        /usr/bin/gosu ${CLAUDE_USER} /usr/local/bin/claude mcp add --scope user memory node "${cortex_index}" 2>/dev/null || true
+        echo "[agentsafe] Cortex MCP memory server registered"
+    fi
+
+    # =========================================================================
+    # 8. Start SSH server
+    # =========================================================================
+    if [ "${AGENTSAFE_NO_SSHD:-0}" = "1" ]; then
+        echo "[agentsafe] sshd skipped (AGENTSAFE_NO_SSHD=1)"
+    else
+        /usr/bin/ssh-keygen -A 2>/dev/null || true
+        echo "[agentsafe] Starting sshd"
+        /usr/sbin/sshd
+    fi
+
+    # =========================================================================
+    # 9. Drop to non-root user and exec CMD
+    # =========================================================================
+    echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
+    exec /usr/bin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"
+}
+
+parse_ollama_hosts() {
+    local list="$1" entry ip port octet
+    local -a entries octets
+
+    VALID_OLLAMA_ENTRIES=()
+    VALID_OLLAMA_FIRST=""
+    [ -z "${list}" ] && return 0
+    if [[ "${list}" =~ (^|,)[[:space:]]*(,|$) ]]; then
+        return 1
+    fi
+
+    IFS=',' read -ra entries <<< "${list}"
+    for entry in "${entries[@]}"; do
+        entry="${entry//[[:space:]]/}"
+        [ -n "${entry}" ] || return 1
+        if [[ ! "${entry}" =~ ^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})(:([0-9]{1,5}))?$ ]]; then
+            return 1
+        fi
+        ip="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[3]:-11434}"
+        IFS='.' read -ra octets <<< "${ip}"
+        if [ "${#octets[@]}" -ne 4 ]; then
+            return 1
+        fi
+        for octet in "${octets[@]}"; do
+            (( 10#${octet} <= 255 )) || return 1
+        done
+        port=$((10#${port}))
+        (( port >= 1 && port <= 65535 )) || return 1
+        [ "${ip}" != "0.0.0.0" ] || return 1
+        VALID_OLLAMA_ENTRIES+=("${ip}:${port}")
+    done
+    VALID_OLLAMA_FIRST="${VALID_OLLAMA_ENTRIES[0]}"
+    return 0
+}
 
 apply_network_rules() {
-    # Flush any existing OUTPUT rules
-    iptables -F OUTPUT 2>/dev/null || true
+    local list="${OLLAMA_HOSTS:-${OLLAMA_HOST}}"
+    local entry ip port net
 
-    # Default: allow outbound (we selectively block LAN ranges below)
-    iptables -P OUTPUT ACCEPT
-
-    # Allow loopback
-    iptables -A OUTPUT -o lo -j ACCEPT
-
-    # Allow established/related connections
-    iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-
-    # Allow Ollama hosts if configured (comma-separated, e.g. "192.168.1.50,192.168.1.60:11434")
-    # Also supports legacy single-host OLLAMA_HOST variable
-    _OLLAMA_LIST="${OLLAMA_HOSTS:-${OLLAMA_HOST}}"
-    if [ -n "${_OLLAMA_LIST}" ]; then
-        IFS=',' read -ra _HOSTS <<< "${_OLLAMA_LIST}"
-        for _ENTRY in "${_HOSTS[@]}"; do
-            _ENTRY=$(echo "${_ENTRY}" | xargs)  # trim whitespace
-            _IP="${_ENTRY%%:*}"
-            _PORT="${_ENTRY##*:}"
-            if [ "${_PORT}" = "${_IP}" ]; then
-                _PORT=11434
-            fi
-            iptables -A OUTPUT -d "${_IP}" -p tcp --dport "${_PORT}" -j ACCEPT
-        done
-        # Export OLLAMA_HOST as the first entry for tools that expect a single host
-        export OLLAMA_HOST="http://${_HOSTS[0]%%:*}:${_PORT}"
+    if [ ! -x "${IPTABLES_BIN}" ]; then
+        echo "[agentsafe] ERROR: iptables not available at ${IPTABLES_BIN}" >&2
+        return 1
+    fi
+    if ! parse_ollama_hosts "${list}"; then
+        echo "[agentsafe] ERROR: invalid OLLAMA_HOSTS '${list}' (expected comma-separated IPv4 or IPv4:port)" >&2
+        return 1
     fi
 
-    # Block RFC 1918 private ranges (prevents lateral LAN movement)
-    # These rules come AFTER the Ollama allow rule, so Ollama traffic is not blocked
-    iptables -A OUTPUT -d 10.0.0.0/8 -j DROP
-    iptables -A OUTPUT -d 172.16.0.0/12 -j DROP
-    iptables -A OUTPUT -d 192.168.0.0/16 -j DROP
+    # Flush any existing OUTPUT rules
+    "${IPTABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
-    # Block link-local (includes cloud metadata endpoint 169.254.169.254)
-    iptables -A OUTPUT -d 169.254.0.0/16 -j DROP
+    # Default: allow outbound (we selectively block LAN ranges below)
+    "${IPTABLES_BIN}" -P OUTPUT ACCEPT
+
+    # Allow loopback
+    "${IPTABLES_BIN}" -A OUTPUT -o lo -j ACCEPT
+
+    # Allow established/related connections
+    "${IPTABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+    # Allow only validated exact Ollama host/port pairs. These sit before the
+    # private-range DROP rules so explicitly configured Ollama hosts work.
+    for entry in "${VALID_OLLAMA_ENTRIES[@]}"; do
+        ip="${entry%:*}"
+        port="${entry##*:}"
+        "${IPTABLES_BIN}" -A OUTPUT -d "${ip}" -p tcp --dport "${port}" -j ACCEPT
+    done
+    if [ -n "${list}" ]; then
+        export OLLAMA_HOST="http://${VALID_OLLAMA_FIRST}"
+    fi
+
+    # Block RFC 1918, CGNAT/Tailscale, link-local, multicast, broadcast, and
+    # reserved/unspecified ranges.
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 \
+               100.64.0.0/10 169.254.0.0/16 0.0.0.0/8 \
+               224.0.0.0/4 240.0.0.0/4 255.255.255.255/32; do
+        "${IPTABLES_BIN}" -A OUTPUT -d "${net}" -j DROP
+    done
 
     # Everything else (public internet) is allowed — required for:
     # Claude API, web research, pip, GitHub HTTPS
 }
 
 apply_network_rules_ipv6() {
+    if [ ! -x "${IP6TABLES_BIN}" ]; then
+        echo "[agentsafe] ERROR: ip6tables not available at ${IP6TABLES_BIN}" >&2
+        return 1
+    fi
+
     # Flush any existing OUTPUT rules
-    ip6tables -F OUTPUT 2>/dev/null || true
+    "${IP6TABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
     # Default: allow outbound
-    ip6tables -P OUTPUT ACCEPT
+    "${IP6TABLES_BIN}" -P OUTPUT ACCEPT
 
     # Allow loopback
-    ip6tables -A OUTPUT -o lo -j ACCEPT
+    "${IP6TABLES_BIN}" -A OUTPUT -o lo -j ACCEPT
 
     # Allow established/related connections
-    ip6tables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+    "${IP6TABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 
-    # Block IPv6 loopback address (::1) — traffic should use lo interface rule above,
-    # but block the address explicitly to prevent non-lo routing tricks
-    ip6tables -A OUTPUT -d ::1/128 -j DROP
-
-    # Block IPv6 link-local (fe80::/10) — equivalent of 169.254/16
-    ip6tables -A OUTPUT -d fe80::/10 -j DROP
-
-    # Block unique local addresses (fc00::/7, RFC 4193) — IPv6 equivalent of RFC 1918
-    ip6tables -A OUTPUT -d fc00::/7 -j DROP
-
-    # Block IPv4-mapped IPv6 (::ffff:0:0/96) — prevents bypassing IPv4 rules
-    # via addresses like ::ffff:10.0.0.1 or ::ffff:192.168.1.1
-    ip6tables -A OUTPUT -d ::ffff:0:0/96 -j DROP
+    for net in ::1/128 fe80::/10 fc00::/7 ::ffff:0:0/96 ff00::/8 64:ff9b::/96; do
+        "${IP6TABLES_BIN}" -A OUTPUT -d "${net}" -j DROP
+    done
 }
 
-if command -v iptables &>/dev/null; then
-    apply_network_rules
-    echo "[agentsafe] IPv4 network egress rules applied"
-else
-    echo "[agentsafe] WARNING: iptables not available, skipping IPv4 network rules"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
 fi
-
-if command -v ip6tables &>/dev/null; then
-    apply_network_rules_ipv6
-    echo "[agentsafe] IPv6 network egress rules applied"
-else
-    echo "[agentsafe] WARNING: ip6tables not available, skipping IPv6 network rules"
-fi
-
-# =============================================================================
-# 7. Register Cortex MCP memory server (if available in workspace)
-# =============================================================================
-
-CORTEX_INDEX="/workspace/claude-cortex-core/dist/index.js"
-if [ -f "${CORTEX_INDEX}" ]; then
-    gosu ${CLAUDE_USER} claude mcp add --scope user memory node "${CORTEX_INDEX}" 2>/dev/null || true
-    echo "[agentsafe] Cortex MCP memory server registered"
-fi
-
-# =============================================================================
-# 8. Start SSH server
-# =============================================================================
-
-# Per-session containers (scripts/vibe.sh) set AGENTSAFE_NO_SSHD=1: no remote access there
-if [ "${AGENTSAFE_NO_SSHD:-0}" = "1" ]; then
-    echo "[agentsafe] sshd skipped (AGENTSAFE_NO_SSHD=1)"
-else
-    # Generate host keys if missing (first run)
-    ssh-keygen -A 2>/dev/null || true
-
-    echo "[agentsafe] Starting sshd"
-    /usr/sbin/sshd
-fi
-
-# =============================================================================
-# 9. Drop to non-root user and exec CMD
-# =============================================================================
-
-echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
-exec gosu ${CLAUDE_USER} "$@"

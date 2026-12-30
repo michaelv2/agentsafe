@@ -28,7 +28,6 @@ A single **custom Docker container** running in WSL2 with NVIDIA GPU passthrough
 │  │  │   ├── ✅ HTTPS outbound (443)           │  │  │
 │  │  │   ├── ✅ Ollama LAN host (11434)        │  │  │
 │  │  │   ├── ✅ SSH inbound (2222)             │  │  │
-│  │  │   ├── ✅ Web app ports (8025-8050)      │  │  │
 │  │  │   └── ❌ Everything else denied         │  │  │
 │  │  │                                         │  │  │
 │  │  │   GPU: NVIDIA runtime passthrough       │  │  │
@@ -56,9 +55,9 @@ Multi-stage build borrowing patterns from [cabinlab/claude-code-sdk-docker](http
 
 - NVIDIA runtime + GPU device reservation
 - Volume mounts: workspace (read/write), Claude config, SSH authorized_keys, GitHub credentials
-- Port mappings: `2222:22` (SSH), `8025-8050` (web apps)
+- Port mappings: `2222:22` (SSH); no web app port range by default
 - `cap_drop: ALL` with selective `cap_add` (see Security Hardening)
-- `env_file` for agent API keys (`config/.env`)
+- `env_file` for agent API keys (`~/.config/agentsafe/.env`)
 - Restart policy: `unless-stopped`
 
 ### 3. Network Isolation
@@ -77,7 +76,7 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 
 - **Why HTTPS over SSH:** Fine-grained PATs can be scoped to specific repos AND specific permissions (e.g., `contents:write` only). An SSH key grants full access to whatever repos the machine user collaborates on — no per-permission scoping.
 - Machine user is added as a collaborator on each repo the agent needs (minimum required role)
-- PAT stored on host in `config/git-credentials` with `600` permissions
+- PAT stored on host in `~/.config/agentsafe/git-credentials` with `600` permissions (prefer `root:root` so only the root entrypoint can read the seed)
 - Bind-mounted read-only into the container
 - Git credential helper configured to read from the mounted file
 - `.aiexclude` prevents Claude from reading the credentials file
@@ -89,7 +88,7 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 ### 5. OAuth Token Handling (Claude Max)
 
 - Run `claude /login` on host to authenticate, which writes `~/.claude/.credentials.json`
-- Copy that file to `config/.credentials.json` with `600` permissions
+- Copy that file to `~/.config/agentsafe/.credentials.json` with `600` permissions (prefer `root:root` for the seed)
 - Bind-mounted **read-only** into the container at a staging path (`.credentials-seed.json`)
 - Entrypoint copies the seed to a **writable** `.credentials.json` so Claude CLI can refresh short-lived access tokens using the refresh token
 - Tokens are re-seeded from the host file on each container restart
@@ -102,11 +101,11 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 - Prints a URL and code — open the URL in any browser and enter the code to authenticate
 - Credentials are stored in `~/.codex/auth.json` inside the container
 - Credentials persist until the container is recreated (`docker compose down` + `up` preserves them; `docker compose down -v` or `docker rm` does not)
-- **Alternative:** Set `OPENAI_API_KEY` in `config/.env` to skip OAuth entirely (but misses ChatGPT Plus/Pro API credits)
+- **Alternative:** Set `OPENAI_API_KEY` in `~/.config/agentsafe/.env` to skip OAuth entirely (but misses ChatGPT Plus/Pro API credits)
 
 ### 7. Environment Variables
 
-- Agent API keys and secrets stored in `config/.env` (e.g., `OPENAI_API_KEY` for Codex CLI)
+- Agent API keys and secrets stored in `~/.config/agentsafe/.env` (e.g., `OPENAI_API_KEY` for Codex CLI)
 - Loaded via `env_file` in docker-compose.yml
 - Added to `.aiexclude` to prevent Claude from reading the file
 - Visible via `docker inspect` (acceptable for a local sandbox)
@@ -137,13 +136,11 @@ agentsafe/
 ├── docker-compose.yml      # Orchestration + GPU + networking
 ├── entrypoint.sh           # Process setup, sshd, permissions
 ├── config/
-│   ├── .aiexclude          # Prevent Claude from reading secrets
-│   ├── .credentials.json   # Claude OAuth credentials (seed)
-│   ├── .env                # Agent API keys and secrets
-│   ├── authorized_keys     # SSH public keys for remote access
-│   ├── git-credentials     # GitHub machine user PAT
+│   ├── .aiexclude          # Convenience denylist for Claude file tools
+│   ├── codex-config.toml   # Codex defaults
 │   ├── settings.json       # Claude CLI settings
 │   └── sshd_config         # Hardened SSH server config
+├── ~/.config/agentsafe/    # Host-side secrets (outside ~/projects): seeds, PAT, SSH keys, .env
 └── scripts/
     ├── claude.sh           # Shortcut: launch Claude CLI in container
     ├── codex.sh            # Shortcut: launch Codex CLI in container
@@ -169,10 +166,10 @@ agentsafe/
 1. **Install NVIDIA Container Toolkit** in WSL2 (`scripts/setup-host.sh`)
 2. **Create GitHub machine user** account, generate fine-grained PAT scoped to needed repos
 3. **Build the Docker image:** `docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .`
-4. **Run `claude /login`** on host, then copy `~/.claude/.credentials.json` to `config/.credentials.json`
-5. **Codex auth:** Run `scripts/codex.sh login --device-auth` (or set `OPENAI_API_KEY` in `config/.env`)
-6. **Save GitHub PAT** to `config/git-credentials`
-7. **Generate SSH keypair** for remote access, place public key in `config/authorized_keys`
+4. **Run `claude /login`** on host, then copy `~/.claude/.credentials.json` to `~/.config/agentsafe/.credentials.json`
+5. **Codex auth:** Run `scripts/codex.sh login --device-auth` (or set `OPENAI_API_KEY` in `~/.config/agentsafe/.env`)
+6. **Save GitHub PAT** to `~/.config/agentsafe/git-credentials`
+7. **Generate SSH keypair** for remote access, place public key in `~/.config/agentsafe/authorized_keys`
 8. **Create workspace directory** on host
 9. **`docker compose up -d`** to launch
 10. **SSH in** from phone/laptop: `ssh -p 2222 claude@<wsl-ip>`

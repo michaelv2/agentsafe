@@ -1,0 +1,15 @@
+#!/bin/bash
+# agentsafe-run — load the project .envrc map after privilege drop, then exec CMD.
+# Runs as the claude user; root entrypoint never reads this file.
+set -euo pipefail
+
+ENV_FILE="${AGENTSAFE_PROJECT_ENV_FILE:-/run/agentsafe-env}"
+if [[ -f "${ENV_FILE}" && ! -L "${ENV_FILE}" && -r "${ENV_FILE}" ]]; then
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+        fi
+    done < "${ENV_FILE}"
+fi
+
+exec "$@"

@@ -79,6 +79,10 @@ RUN /usr/bin/python3 -m venv /opt/vibe \
 COPY scripts/agentsafe-venv /usr/local/bin/agentsafe-venv
 RUN chmod 755 /usr/local/bin/agentsafe-venv
 
+# Loads project .envrc values after gosu drops to claude (never as root)
+COPY scripts/agentsafe-run /usr/local/bin/agentsafe-run
+RUN chmod 755 /usr/local/bin/agentsafe-run
+
 # sshd requires this directory
 RUN mkdir -p /var/run/sshd
 
@@ -123,10 +127,20 @@ RUN python3 -m venv /home/${CLAUDE_USER}/.venv \
         --only-binary=:all: -r /opt/default-venv.txt \
     && chown -R ${CLAUDE_USER}:${CLAUDE_USER} /home/${CLAUDE_USER}/.venv
 
-# Add venv to PATH for all users
-ENV PATH="/home/${CLAUDE_USER}/.venv/bin:/usr/local/cuda/bin:${PATH}"
+# Keep the agent-owned venv off root's PATH: root runs entrypoint.sh and must not
+# resolve chown/gosu/iptables from a directory the agent can write.
+ENV PATH="/usr/local/cuda/bin:${PATH}"
 ENV VIRTUAL_ENV="/home/${CLAUDE_USER}/.venv"
 ENV LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH}"
+
+# The claude user gets the venv in interactive shells and via entrypoint's exec.
+RUN printf 'export PATH="/home/%s/.venv/bin:/usr/local/cuda/bin:$PATH"\n' "${CLAUDE_USER}" \
+        > /etc/profile.d/agentsafe-venv.sh \
+    && chmod 644 /etc/profile.d/agentsafe-venv.sh \
+    && touch "/home/${CLAUDE_USER}/.bashrc" \
+    && printf '\n# AgentSafe default venv\nexport PATH="/home/%s/.venv/bin:$PATH"\n' "${CLAUDE_USER}" \
+        >> "/home/${CLAUDE_USER}/.bashrc" \
+    && chown "${CLAUDE_USER}:${CLAUDE_USER}" "/home/${CLAUDE_USER}/.bashrc"
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
@@ -134,7 +148,6 @@ RUN chmod +x /entrypoint.sh
 WORKDIR /workspace
 
 EXPOSE 22
-EXPOSE 8025-8050
 
 ENTRYPOINT ["tini", "--", "/entrypoint.sh"]
 CMD ["claude"]

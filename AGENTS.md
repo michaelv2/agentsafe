@@ -48,6 +48,6 @@ docker exec -u claude agentsafe codex --version
 - If runtime behavior changes, update both `docker-compose.yml` and `docker-compose.example.yml`, and sync docs (`README.md`/`SPEC.md`) in the same PR.
 
 ## Security & Configuration Tips
-- Never commit live secrets in `config/.env`, `config/.credentials.json`, or `config/git-credentials`.
+- Never commit live secrets. They live outside the repo in `~/.config/agentsafe/` (`.credentials.json`, `.env`, `git-credentials`, `authorized_keys`).
 - Commit templates/placeholders only; keep local files permissioned (`600` where applicable).
 - Preserve read-only mounts and `.aiexclude` protections when changing volume mappings.

@@ -9,12 +9,12 @@
 # and -c. Keep the same first project: -c continues the most recent session started in that folder.
 #
 # Every project in ~/projects is readable at /workspace/projects. The ones you name are writable
-# (each with .git/hooks and .git/config read-only, so nothing planted there runs when you use git
-# on the host), and the session starts in the first. To write to another project, relaunch with it
-# named. Secrets stay hidden: .env/.envrc files, keys and credentials files appear empty, and the
-# folders listed in opencode/hide.txt (credentials, agent transcripts) appear as empty folders.
-# Both lists are rebuilt at every launch. The container can commit but not push: review and push
-# from the host.
+# (each with its whole .git directory read-only, so host git cannot run agent-written metadata),
+# and the session starts in the first. To write to another project, relaunch with it named. Edit
+# files and review diffs; the user commits and pushes from the host. Secrets stay hidden:
+# .env/.envrc files, keys and credentials files appear empty, and the folders listed in
+# opencode/hide.txt (credentials, agent transcripts) appear as empty folders. Both lists are
+# rebuilt at every launch.
 #
 # Each run starts a fresh container (the "opencode" service in docker-compose.yml) and removes it on
 # exit, so nothing needs restarting and the main agentsafe container is left alone. The project
@@ -25,15 +25,18 @@
 # (source .venv/bin/activate, dotenv, PATH_add) are host-only and ignored. The file itself appears
 # empty inside the container, but OpenCode can see every loaded value with `env`.
 #
-# OpenCode's state lives in data/opencode-data (opencode.db, sessions, logs) and its config in
-# data/opencode-config. The config is seeded once, on first run, from ~/.config/opencode with all
-# apiKey fields stripped (the only cloud provider in it, together, is then unusable — Ollama on
-# llm-server is the intended provider in here) and `~/projects` paths rewritten to
-# /workspace/projects. Edit data/opencode-config/opencode.json afterwards; it is not re-seeded.
-# Host ~/.config/opencode/commands and ~/.claude/AGENTS.md are mounted read-only on top.
+# OpenCode's state lives in data/opencode-data (opencode.db, sessions, logs). Its config is
+# generated fresh on every launch from ~/.config/opencode, with secret fields/auth headers stripped
+# and `~/projects` paths rewritten to /workspace/projects, then mounted read-only (edit the host
+# config; in-container changes do not persist). Host ~/.config/opencode/commands and
+# ~/.claude/AGENTS.md are mounted read-only on top.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/project-guard.sh"
+source "$SCRIPT_DIR/git-guard.sh"
+source "$SCRIPT_DIR/secret-hiding.sh"
+cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
 
@@ -48,6 +51,11 @@ while [[ $# -gt 0 && "$1" != -* ]]; do
         echo "Error: no project '$1' in ~/projects" >&2
         exit 1
     fi
+    if project_is_protected "$ROOT" "$1"; then
+        echo "Error: project '$1' is host-control code and cannot be mounted writable" >&2
+        exit 1
+    fi
+    git_layout_is_safe "$ROOT/$1" || exit 1
     PROJECTS+=("$1")
     shift
 done
@@ -56,36 +64,67 @@ if [[ ${#PROJECTS[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# OpenCode's config and state: created private on first run, config seeded from the host
-mkdir -p -m 700 data/opencode-config data/opencode-data data/venvs
-if [[ ! -f data/opencode-config/opencode.json && -f "$HOME/.config/opencode/opencode.json" ]]; then
-    python3 - "$HOME/.config/opencode/opencode.json" data/opencode-config/opencode.json <<'PYEOF'
-import json, sys
-with open(sys.argv[1]) as f:
-    cfg = json.load(f)
-def strip(node):
+# OpenCode state persists, but config is generated fresh from the host on every launch,
+# sanitized, and mounted read-only. In-container config changes do not carry forward.
+mkdir -p -m 700 data/opencode-data
+CONFIG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-opencode-config.XXXXXX")"
+chmod 700 "$CONFIG_TMP"
+ENV_FILE=""
+cleanup_files() {
+    if [[ -n "$ENV_FILE" ]]; then
+        rm -f -- "$ENV_FILE"
+    fi
+    if [[ -n "$CONFIG_TMP" ]]; then
+        rm -rf -- "$CONFIG_TMP"
+    fi
+}
+trap cleanup_files EXIT
+python3 - "$HOME/.config/opencode" "$CONFIG_TMP" <<'PYEOF'
+import json, os, sys
+
+src, dst = sys.argv[1], sys.argv[2]
+SECRET_KEYS = {
+    "apikey", "token", "accesstoken", "refreshtoken", "secret",
+    "clientsecret", "password", "authorization", "xapikey", "cookie",
+    "credentials", "privatekey",
+}
+
+def sanitize(node):
     if isinstance(node, dict):
-        for key in list(node):
-            if key == "apiKey":
-                del node[key]
-            else:
-                strip(node[key])
-    elif isinstance(node, list):
-        for item in node:
-            strip(item)
-strip(cfg)
-# Inside the container, ~/projects is /workspace/projects
-cfg = json.dumps(cfg).replace("~/projects", "/workspace/projects")
-# Fix the ollama provider to the container's extra_hosts name is unnecessary:
-# llm-server resolves to 192.168.1.74 inside the container, so baseURL is unchanged.
-with open(sys.argv[2], "w") as f:
-    f.write(cfg + "\n")
+        out = {}
+        for key, value in node.items():
+            norm = key.lower().replace("-", "").replace("_", "")
+            if norm in SECRET_KEYS:
+                continue
+            out[key] = sanitize(value)
+        return out
+    if isinstance(node, list):
+        return [sanitize(item) for item in node]
+    return node
+
+def write_sanitized(name, required=True):
+    path = os.path.join(src, name)
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as exc:
+        if required:
+            raise
+        print(f"[opencode.sh] warning: skipping unsanitizable {name}: {exc}", file=sys.stderr)
+        return
+    data = sanitize(data)
+    text = json.dumps(data, indent=2).replace("~/projects", "/workspace/projects")
+    out = os.path.join(dst, name)
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+    os.chmod(out, 0o600)
+
+write_sanitized("opencode.json", required=True)
+write_sanitized("cli.json", required=False)
 PYEOF
-    echo "[opencode.sh] seeded data/opencode-config/opencode.json from ~/.config/opencode (apiKeys stripped)" >&2
-fi
-if [[ ! -f data/opencode-config/cli.json && -f "$HOME/.config/opencode/cli.json" ]]; then
-    cp "$HOME/.config/opencode/cli.json" data/opencode-config/cli.json
-fi
+echo "[opencode.sh] generated sanitized OpenCode config from ~/.config/opencode (read-only)" >&2
 
 # --shell: a bash shell with exactly the mounts and hiding a session gets, to see what it can see
 # --standalone: a private server for this container, so no background service lingers after exit
@@ -95,15 +134,18 @@ if [[ "${1:-}" == "--shell" ]]; then
     CMD=(bash)
 fi
 
-# All projects read-only; the named ones writable on top
-MOUNTS=(-v "$ROOT:$WS:ro")
+# All projects read-only; the named ones writable on top. For git repos the
+# whole .git directory stays read-only so host git cannot run agent-written
+# metadata (config, hooks, commondir, index, alternates); edit and commit from
+# the host.
+MOUNTS=(-v "$ROOT:$WS:ro" -v "$CONFIG_TMP:/home/claude/.config/opencode:ro")
 for p in "${PROJECTS[@]}"; do
     MOUNTS+=(-v "$ROOT/$p:$WS/$p")
-    for g in .git/hooks .git/config; do
-        if [[ -e "$ROOT/$p/$g" ]]; then
-            MOUNTS+=(-v "$ROOT/$p/$g:$WS/$p/$g:ro")
-        fi
-    done
+    if [[ -d "$ROOT/$p/.git" ]]; then
+        MOUNTS+=(-v "$ROOT/$p/.git:$WS/$p/.git:ro")
+    fi
+    mkdir -p "data/venvs/$p"
+    MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
 done
 
 # Paths listed in opencode/hide.txt show up empty: folders as empty folders, files as empty files
@@ -123,7 +165,9 @@ while IFS= read -r line; do
     fi
 done < opencode/hide.txt
 
-# Secret files show up empty, wherever they are (those in hidden folders are covered already)
+# Secret files show up empty, wherever they are (those in hidden folders are covered already).
+# Symlinks are rejected up front if secret-named or escaping a writable project.
+validate_secret_symlinks "$ROOT" "${PROJECTS[@]}" || exit 1
 HIDDEN=0
 while IFS= read -r -d '' f; do
     rel="${f#"$ROOT/"}"
@@ -132,28 +176,30 @@ while IFS= read -r -d '' f; do
     done
     MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
     HIDDEN=$((HIDDEN + 1))
-done < <(find "$ROOT" \
-    \( -name node_modules -o -name .git -o -name __pycache__ -o -name .mypy_cache \
-       -o -name '.venv*' -o -name venv -o -name '*-venv' \) -prune \
-    -o -type f \( -name .env -o \( -name '.env.*' ! -name .env.example \) -o -name .envrc -o -name .netrc \
-       -o -name .bashrc_env -o -name '.bashrc_env~' \
-       -o -name '*.pem' -o -name '*.key' -o -name '*credentials*.json' -o -name git-credentials \
-       -o -name .git-credentials -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name 'id_ecdsa*' \) \
-    -print0 2>/dev/null)
+done < <(find_secret_paths "$ROOT")
 echo "[opencode.sh] writable: ${PROJECTS[*]}; all other projects read-only; $HIDDEN secret files hidden" >&2
 
-# Each named project's .envrc as environment variables (later projects win on conflicts)
-ENV_ARGS=()
+# Each named project's .envrc becomes a private map mounted read-only. The container
+# loads it in agentsafe-run after gosu drops root, so it never enters the root
+# entrypoint's environment. Other lines (source, dotenv, layout, PATH_add) are ignored.
 for p in "${PROJECTS[@]}"; do
     f="$ROOT/$p/.envrc"
     [[ -f "$f" ]] || continue
-    # Only the KEY=value lines, through a pipe (no temp file with the values) that stays open
-    # across the exec below. Other lines (source, dotenv, layout, PATH_add) are host-only.
-    exec {fd}< <(grep -E '^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f")
-    ENV_ARGS+=(--env-from-file "/dev/fd/$fd")
+    if [[ -z "$ENV_FILE" ]]; then
+        ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
+        chmod 600 "$ENV_FILE"
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            printf '%s=%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >> "$ENV_FILE"
+        fi
+    done < "$f"
     other=$(grep -cvE '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f" || true)
     echo "[opencode.sh] env vars from $p/.envrc$([[ $other -gt 0 ]] && echo " (ignored $other host-only line(s))")" >&2
 done
+if [[ -n "$ENV_FILE" ]]; then
+    MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
+fi
 
-exec docker compose --profile opencode run --rm "${MOUNTS[@]}" "${ENV_ARGS[@]}" -w "$WS/${PROJECTS[0]}" \
+docker compose --profile opencode run --rm "${MOUNTS[@]}" -w "$WS/${PROJECTS[0]}" \
     opencode "${CMD[@]}" "$@"

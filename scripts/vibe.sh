@@ -12,11 +12,12 @@
 # --resume without an ID picks from older sessions instead.
 #
 # Every project in ~/projects is readable at /workspace/projects. The ones you name are writable
-# (each with .git/hooks and .git/config read-only, so nothing planted there runs when you use git
-# on the host), and the session starts in the first. To write to another project, relaunch with it
-# named. Secrets stay hidden: .env/.envrc files, keys and credentials files appear empty, and the folders
-# listed in vibe/hide.txt (credentials, agent transcripts) appear as empty folders. Both lists are
-# rebuilt at every launch. The container can commit but not push: review and push from the host.
+# (each with its whole .git directory read-only, so host git cannot run agent-written metadata),
+# and the session starts in the first. To write to another project, relaunch with it named. Edit
+# files and review diffs; the user commits and pushes from the host. Secrets stay hidden:
+# .env/.envrc files, keys and credentials files appear empty, and the folders listed in
+# vibe/hide.txt (credentials, agent transcripts) appear as empty folders. Both lists are rebuilt
+# at every launch.
 #
 # Each run starts a fresh container (the "vibe" service in docker-compose.yml) and removes it on
 # exit, so nothing needs restarting and the main agentsafe container is left alone. The project
@@ -38,7 +39,11 @@
 # run from ~/.vibe/AGENTS.md plus vibe/AGENTS.container.md, so edit those instead.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/project-guard.sh"
+source "$SCRIPT_DIR/git-guard.sh"
+source "$SCRIPT_DIR/secret-hiding.sh"
+cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
 
@@ -48,6 +53,11 @@ while [[ $# -gt 0 && "$1" != -* ]]; do
         echo "Error: no project '$1' in ~/projects" >&2
         exit 1
     fi
+    if project_is_protected "$ROOT" "$1"; then
+        echo "Error: project '$1' is host-control code and cannot be mounted writable" >&2
+        exit 1
+    fi
+    git_layout_is_safe "$ROOT/$1" || exit 1
     PROJECTS+=("$1")
     shift
 done
@@ -64,7 +74,6 @@ if [[ ! -f "$HOME/.vibe/config.toml" ]]; then
     exit 1
 fi
 mkdir -p -m 700 data/vibe
-mkdir -p data/venvs
 cp "$HOME/.vibe/config.toml" data/vibe/config.toml
 chmod 600 data/vibe/config.toml   # match the host file: a fresh cp would leave it world-readable
 
@@ -114,15 +123,18 @@ if [[ "${CMD[0]}" == vibe && ! -f data/vibe/.env && " $* " != *" --setup "* ]]; 
     exit 1
 fi
 
-# All projects read-only; the named ones writable on top
+# All projects read-only; the named ones writable on top. For git repos the
+# whole .git directory stays read-only so host git cannot run agent-written
+# metadata (config, hooks, commondir, index, alternates); edit and commit from
+# the host.
 MOUNTS=(-v "$ROOT:$WS:ro")
 for p in "${PROJECTS[@]}"; do
     MOUNTS+=(-v "$ROOT/$p:$WS/$p")
-    for g in .git/hooks .git/config; do
-        if [[ -e "$ROOT/$p/$g" ]]; then
-            MOUNTS+=(-v "$ROOT/$p/$g:$WS/$p/$g:ro")
-        fi
-    done
+    if [[ -d "$ROOT/$p/.git" ]]; then
+        MOUNTS+=(-v "$ROOT/$p/.git:$WS/$p/.git:ro")
+    fi
+    mkdir -p "data/venvs/$p"
+    MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
 done
 
 # Paths listed in vibe/hide.txt show up empty: folders as empty folders, files as empty files
@@ -142,7 +154,9 @@ while IFS= read -r line; do
     fi
 done < vibe/hide.txt
 
-# Secret files show up empty, wherever they are (those in hidden folders are covered already)
+# Secret files show up empty, wherever they are (those in hidden folders are covered already).
+# Symlinks are rejected up front if secret-named or escaping a writable project.
+validate_secret_symlinks "$ROOT" "${PROJECTS[@]}" || exit 1
 HIDDEN=0
 while IFS= read -r -d '' f; do
     rel="${f#"$ROOT/"}"
@@ -151,28 +165,37 @@ while IFS= read -r -d '' f; do
     done
     MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
     HIDDEN=$((HIDDEN + 1))
-done < <(find "$ROOT" \
-    \( -name node_modules -o -name .git -o -name __pycache__ -o -name .mypy_cache \
-       -o -name '.venv*' -o -name venv -o -name '*-venv' \) -prune \
-    -o -type f \( -name .env -o \( -name '.env.*' ! -name .env.example \) -o -name .envrc -o -name .netrc \
-       -o -name .bashrc_env -o -name '.bashrc_env~' \
-       -o -name '*.pem' -o -name '*.key' -o -name '*credentials*.json' -o -name git-credentials \
-       -o -name .git-credentials -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name 'id_ecdsa*' \) \
-    -print0 2>/dev/null)
+done < <(find_secret_paths "$ROOT")
 echo "[vibe.sh] writable: ${PROJECTS[*]}; all other projects read-only; $HIDDEN secret files hidden" >&2
 
-# Each named project's .envrc as environment variables (later projects win on conflicts)
-ENV_ARGS=()
+# Each named project's .envrc becomes a private map mounted read-only. The container
+# loads it in agentsafe-run after gosu drops root, so it never enters the root
+# entrypoint's environment. Other lines (source, dotenv, layout, PATH_add) are ignored.
+ENV_FILE=""
+cleanup_env_file() {
+    if [[ -n "$ENV_FILE" ]]; then
+        rm -f -- "$ENV_FILE"
+    fi
+}
+trap cleanup_env_file EXIT
 for p in "${PROJECTS[@]}"; do
     f="$ROOT/$p/.envrc"
     [[ -f "$f" ]] || continue
-    # Only the KEY=value lines, through a pipe (no temp file with the values) that stays open
-    # across the exec below. Other lines (source, dotenv, layout, PATH_add) are host-only.
-    exec {fd}< <(grep -E '^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f")
-    ENV_ARGS+=(--env-from-file "/dev/fd/$fd")
+    if [[ -z "$ENV_FILE" ]]; then
+        ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
+        chmod 600 "$ENV_FILE"
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            printf '%s=%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" >> "$ENV_FILE"
+        fi
+    done < "$f"
     other=$(grep -cvE '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f" || true)
     echo "[vibe.sh] env vars from $p/.envrc$([[ $other -gt 0 ]] && echo " (ignored $other host-only line(s))")" >&2
 done
+if [[ -n "$ENV_FILE" ]]; then
+    MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
+fi
 
-exec docker compose --profile vibe run --rm "${MOUNTS[@]}" "${ENV_ARGS[@]}" -w "$WS/${PROJECTS[0]}" \
+docker compose --profile vibe run --rm "${MOUNTS[@]}" -w "$WS/${PROJECTS[0]}" \
     vibe "${CMD[@]}" "$@"
