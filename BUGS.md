@@ -27,6 +27,11 @@ boundary impact.
    metadata gaps (`docker-compose.yml:46-54`,
    `scripts/git-integrity-check.sh`). The host run of `git status` can execute
    agent-written metadata, so this moved up from High.
+17. **Critical — DONE** — Control characters in a project name or secret-mask
+    path are written into `docker-compose.yml` by `scripts/mount-project.sh`,
+    letting a project filename inject service-level Compose keys (ports,
+    restart policy, environment, volumes). Both now fail closed before compose
+    is modified; covered by `tests/test-17-mount-project-safety.sh`.
 
 **HIGH**
 
@@ -193,6 +198,27 @@ string. That is a correctness bug rather than a security one.
 `ENV`, `LD_*`, `PATH`, `NODE_OPTIONS`, `PYTHON*`, `OLLAMA_HOSTS`, and run
 `entrypoint.sh` with a sanitized environment (`env -i` or explicitly unset
 dangerous variables).
+
+### 17. Control characters in project or mask paths inject Compose keys
+
+**Status: DONE (2026-12-30).** `scripts/mount-project.sh` rejects control
+characters in the project name and in every secret-file relative path, exiting
+before it edits `docker-compose.yml`. Covered by
+`tests/test-17-mount-project-safety.sh`.
+
+An agent with read-write access to a mounted project can create a file whose
+name contains a newline (for example under a secret-matching name such as
+`secrets.*`) or make the project directory itself contain control characters.
+`write_project_block` interpolated those paths directly into Compose YAML
+lines. On the next host run of `mount-project.sh` followed by Compose up, the
+newline closed the volume entry and injected service-level keys such as
+`ports:`, `restart:`, `environment:`, or additional `volumes:`.
+
+**Fix:** validate both the project name and each mask path with
+`[[:cntrl:]]` before building the block, and fail closed with a non-zero exit
+without modifying Compose. The throwaway Vibe/OpenCode launchers pass the path
+as a single Docker CLI argument, where the daemon rejects it, so they do not
+have the same YAML-injection path.
 
 ## High
 

@@ -39,6 +39,10 @@ PROJECT="$1"
 ACTION="${2:-status}"
 
 # Validate project exists on host
+if [[ "$PROJECT" =~ [[:cntrl:]] ]]; then
+    printf 'Error: control character in project name\n' >&2
+    exit 1
+fi
 if [[ "$PROJECT" == */* || "$PROJECT" == .* || ! -d "$PROJECTS_DIR/$PROJECT" ]]; then
     echo "Error: project '$PROJECT' not found in $PROJECTS_DIR/"
     exit 1
@@ -138,6 +142,10 @@ write_project_block() {
 
     while IFS= read -r -d '' f; do
         rel="${f#"$PROJECTS_DIR/$project/"}"
+        if [[ "$rel" =~ [[:cntrl:]] ]]; then
+            printf 'Error: control character in path: %q\n' "$rel" >&2
+            exit 1
+        fi
         masks+=("      - /dev/null:/workspace/projects/${project}/${rel}:ro")
     done < <(find_secret_paths "$PROJECTS_DIR/$project")
 

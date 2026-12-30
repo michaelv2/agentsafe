@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# mount-project.sh must mask secret files and reject unsafe symlinks for rw and ro mounts.
+# mount-project.sh must mask secret files, reject unsafe symlinks for rw and ro
+# mounts, and reject control characters in project names and mask paths.
 source "$(dirname "$0")/lib.sh"
 
 repo="$TEST_TMP/repo"
@@ -87,4 +88,42 @@ for action in rw ro; do
             fail "mount-project.sh modified compose for unsafe symlink in ${project} (${action})"
         fi
     done
+done
+
+# Control characters in the project name must fail closed before compose changes.
+bad_project=$'bad-project\n      ports:\n        - "2222:22"'
+mkdir -p "$home/projects/$bad_project"
+cp "$repo/docker-compose.yml" "$TEST_TMP/compose.before"
+set +e
+out="$(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh "$bad_project" rw 2>&1)"
+rc=$?
+set -e
+if [[ $rc -eq 0 ]]; then
+    fail "mount-project.sh accepted project name containing a control character"
+fi
+assert_contains "$out" "control character" \
+    "mount-project.sh did not report control character in project name"
+if ! cmp -s "$repo/docker-compose.yml" "$TEST_TMP/compose.before"; then
+    fail "mount-project.sh modified compose for project name containing a control character"
+fi
+
+# Control characters in a secret-file mask path must fail closed before compose changes.
+mkdir -p "$home/projects/mask-evil"
+bad_mask_dir=$'nested\n      ports:\n        - "2222:22"'
+mkdir -p "$home/projects/mask-evil/$bad_mask_dir"
+printf 'dummy\n' > "$home/projects/mask-evil/$bad_mask_dir/.env"
+for action in rw ro; do
+    cp "$repo/docker-compose.yml" "$TEST_TMP/compose.before"
+    set +e
+    out="$(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh mask-evil "$action" 2>&1)"
+    rc=$?
+    set -e
+    if [[ $rc -eq 0 ]]; then
+        fail "mount-project.sh accepted mask path containing a control character (${action})"
+    fi
+    assert_contains "$out" "control character" \
+        "mount-project.sh did not report control character in mask path (${action})"
+    if ! cmp -s "$repo/docker-compose.yml" "$TEST_TMP/compose.before"; then
+        fail "mount-project.sh modified compose for mask path containing a control character (${action})"
+    fi
 done
