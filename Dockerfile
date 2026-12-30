@@ -147,7 +147,5 @@ RUN chmod +x /entrypoint.sh
 
 WORKDIR /workspace
 
-EXPOSE 22
-
 ENTRYPOINT ["tini", "--", "/entrypoint.sh"]
 CMD ["claude"]

@@ -43,7 +43,7 @@ find_secret_paths() {
     \) -print0 2>/dev/null
 }
 
-# Reject secret-named symlinks anywhere, and any symlink in a named writable
+# Reject secret-named symlinks in mounted projects, and any symlink in a mounted
 # project that resolves into the container's secret-bearing home/runtime paths.
 # Benign absolute links (e.g. a host .venv's /usr/bin/python3) are left alone.
 validate_secret_symlinks() {
@@ -52,13 +52,15 @@ validate_secret_symlinks() {
     local projects=("$@")
     local f rel p target link_dir resolved proj_root
 
-    while IFS= read -r -d '' f; do
-        rel="${f#"${root}/"}"
-        if secret_name_matches "${rel}"; then
-            echo "Error: secret-named symlink is not allowed: ${f}" >&2
-            return 1
-        fi
-    done < <(find "${root}" -type l -print0 2>/dev/null)
+    for p in "${projects[@]}"; do
+        while IFS= read -r -d '' f; do
+            rel="${f#"${root}/${p}/"}"
+            if secret_name_matches "${rel}"; then
+                echo "Error: secret-named symlink is not allowed: ${f}" >&2
+                return 1
+            fi
+        done < <(find "${root}/${p}" -type l -print0 2>/dev/null)
+    done
 
     for p in "${projects[@]}"; do
         proj_root="/workspace/projects/${p}"

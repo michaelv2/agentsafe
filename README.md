@@ -1,12 +1,12 @@
 # AgentSafe
 
-A hardened Docker sandbox for running coding agents locally with GPU support, network isolation, and SSH access. Claude CLI and Codex CLI run in the main `agentsafe` container; Mistral Vibe and OpenCode run in throwaway containers, one per session.
+A hardened Docker sandbox for running coding agents locally with GPU support and network isolation. Claude CLI and Codex CLI can run in the main `agentsafe` container, but it has no published ports or SSH, is stopped by default, and mounts no projects unless you add them explicitly with `scripts/mount-project.sh`. Mistral Vibe and OpenCode run in throwaway containers, one per session, and only mount the projects named at launch.
 
 See [SPEC.md](SPEC.md) for architecture, security details, and setup instructions.
 
 ## Throwaway sessions: Vibe and OpenCode
 
-`scripts/vibe.sh` and `scripts/opencode.sh` start Vibe or OpenCode in a fresh container that is removed when you exit, so the main `agentsafe` container is left alone and nothing needs restarting. Both take one or more project names from `~/projects`, followed by options for the tool. OpenCode also requires an explicit config profile (`--profile <name>` or `--config <path>`) so local-model and hosted-model permission sets are never mixed by accident.
+`scripts/vibe.sh` and `scripts/opencode.sh` start Vibe or OpenCode in a fresh container that is removed when you exit, so nothing needs restarting. Both take one or more project names from `~/projects`, followed by options for the tool. Only the named projects are mounted. Positional projects default to writable; `-r`/`--read` makes following projects read-only and `-w`/`--write` switches back to writable. OpenCode also requires an explicit config profile (`--profile <name>` or `--config <path>`) so local-model and hosted-model permission sets are never mixed by accident.
 
 Run these on the host, from the repository's `scripts/` folder:
 
@@ -18,6 +18,8 @@ opencode-safe myproject --profile local      # reads ~/.config/opencode/opencode
 opencode-safe myproject --profile hosted     # reads ~/.config/opencode/opencode.hosted.json
 opencode-safe myproject --config ~/opencode.other.json
 opencode-safe myproject other-project --profile local   # both writable; starts in the first
+opencode-safe -r docs-project -w myproject --profile local  # docs-project read-only, myproject writable
+vibe-safe -r shared-lib myproject            # shared-lib read-only, myproject writable
 opencode-safe myproject --profile local -c   # continue the most recent session in that folder
 opencode-safe myproject --profile local --shell   # bash with the same mounts
 opencode-safe myproject --profile local run "fix the test"
@@ -27,8 +29,8 @@ Local-model permission sets should stay separate from hosted-model ones. Note th
 
 ### What a session can see
 
-- Every project in `~/projects` is readable at `/workspace/projects`. The projects you name are writable, with their whole `.git` directory read-only so host git never runs agent-written metadata. Edit files and review diffs; commit and push from the host. To write to another project, exit and relaunch with it named.
-- Secrets stay hidden. `.env` and `.envrc` files, keys and credentials files appear empty, and the folders listed in `vibe/hide.txt` or `opencode/hide.txt` appear as empty folders. Both lists are rebuilt at every launch. Secret-named symlinks and symlinks escaping a writable project are rejected.
+- Only the named projects are mounted at `/workspace/projects/<name>`. Unnamed projects are absent and cannot be read. Writable projects have their whole `.git` directory read-only so host git never runs agent-written metadata. Edit files and review diffs; commit and push from the host. To access another project, exit and relaunch with it named (use `-r` if it should be read-only).
+- Secrets stay hidden inside mounted projects. `.env` and `.envrc` files, keys and credentials files appear empty, and the folders listed in `vibe/hide.txt` or `opencode/hide.txt` appear as empty folders. Both lists are rebuilt at every launch. Secret-named symlinks and symlinks pointing into container secrets are rejected.
 - Each named project's `.envrc` is loaded into the session's environment, so the same file serves direnv on the host and the agent here. Only its `export KEY=value` lines are loaded, after privileges drop inside the container.
 - **Vibe's config is a copy of your host file.** At every launch, `vibe.sh` copies `~/.vibe/config.toml` into the container, so edit the host file. A change made inside the container, such as a `/model` pick, lasts until the next launch. The settings that differ in the container (auto-approve, tool permissions enforced, updates and telemetry off) are `VIBE_*` variables in `docker-compose.yml`; the tool denylists stay in the copied config.
 - There is no GPU, no forwarded ports, no SSH and no host credentials. The only local network address it can reach is Ollama on `llm-server`.
@@ -45,7 +47,7 @@ Local-model permission sets should stay separate from hosted-model ones. Note th
 
 ### Things to know before the first OpenCode run
 
-- **Rebuild the image first.** The OpenCode binary is baked into the image (version `OPENCODE_VERSION` in the Dockerfile), so an image built before the binary was added won't have it. `scripts/start.sh` only builds when the image is missing, so it will not pick up the change. Either run `bash scripts/rebuild.sh`, which also stops and restarts the main container, or build without touching it:
+- **Rebuild the image first.** The OpenCode binary is baked into the image (version `OPENCODE_VERSION` in the Dockerfile), so an image built before the binary was added won't have it. `scripts/start.sh` only builds when the image is missing, so it will not pick up the change. Either run `bash scripts/rebuild.sh`, which rebuilds the image without starting the main container, or build directly:
 
   ```bash
   docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .

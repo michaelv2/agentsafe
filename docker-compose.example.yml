@@ -20,36 +20,29 @@ services:
               capabilities: [gpu]
 
     # --- Ports ---
-    ports:
-      - "2222:22"           # SSH access from external devices
+    # No published ports or SSH. The main container is used only via docker exec.
 
     # --- Volumes ---
     volumes:
-      # All projects visible as read-only by default
-      - ~/projects:/workspace/projects:ro
-
       # Scratch space for the agent (temp files, experiments)
       - ./workspace:/workspace/scratch
 
-      # Active development overrides (rw) — inner mounts take precedence
-      # Use scripts/mount-project.sh to add/remove projects, or add manually:
+      # Explicit project mounts only; unnamed projects are not mounted.
+      # Use scripts/mount-project.sh to add/remove/change projects, or add manually:
       # - ~/projects/my-project:/workspace/projects/my-project
-      # For git repos, mount the whole .git directory read-only so the agent
-      # cannot plant metadata that runs commands when git is used on the host:
+      # - ~/projects/read-only-project:/workspace/projects/read-only-project:ro
+      # For writable git repos, mount the whole .git directory read-only so the
+      # agent cannot plant metadata that runs commands when git is used on the host:
       # - ~/projects/my-project/.git:/workspace/projects/my-project/.git:ro
-      # Hide project secret files (repeat for each rw project):
+      # Hide project secret files (repeat for each mounted project):
       # - /dev/null:/workspace/projects/my-project/.env:ro
       # - /dev/null:/workspace/projects/my-project/.envrc:ro
 
-      # Secret seeds live outside ~/projects so the read-only project mount cannot
-      # expose them. Prefer root:root 600 on the host so only the root entrypoint
-      # can read the seed; the entrypoint copies it for the claude user.
+      # Secret seeds live outside ~/projects so project mounts cannot expose them.
+      # Prefer root:root 600 on the host so only the root entrypoint can read the
+      # seed; the entrypoint copies it for the claude user.
       - ${HOME}/.config/agentsafe/.credentials.json:/home/claude/.claude/.credentials-seed.json:ro
       - ${HOME}/.config/agentsafe/git-credentials:/home/claude/.git-credentials-seed:ro
-      - ${HOME}/.config/agentsafe/authorized_keys:/home/claude/.ssh/authorized_keys:ro
-
-      # Hardened sshd config — read-only
-      - ./config/sshd_config:/etc/ssh/sshd_config:ro
 
       # Claude CLI settings (permissions, hooks, statusline) — read-only
       - ./config/settings.json:/home/claude/.claude/settings.json:ro
@@ -77,6 +70,9 @@ services:
     env_file:
       - ${HOME}/.config/agentsafe/.env
     environment:
+      # No SSH server in the main container
+      - AGENTSAFE_NO_SSHD=1
+
       # NVIDIA
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
@@ -115,17 +111,18 @@ services:
     # with only specific capabilities added back.
 
     # --- Lifecycle ---
-    restart: unless-stopped
+    restart: "no"
     stdin_open: true
     tty: true
 
   # --- Vibe (Mistral) sessions --------------------------------------------------
   # One throwaway container per session, started by scripts/vibe.sh, which adds the
-  # project mounts: all of ~/projects read-only, the named projects writable (their
-  # whole .git directory read-only), secret files and vibe/hide.txt paths empty.
-  # Run it through vibe.sh, never `docker compose run vibe` directly, so the hiding
-  # always comes with the mounts. Unlike the main container: no GPU, ports, SSH,
-  # Claude/Codex/GitHub credentials, or LAN access except llm-server's Ollama.
+  # named project mounts only: writable projects have their whole .git directory
+  # read-only; -r/--read projects are read-only; secret files and vibe/hide.txt
+  # paths are empty. Run it through vibe.sh, never `docker compose run vibe`
+  # directly, so the hiding always comes with the mounts. Unlike the main container:
+  # no GPU, ports, SSH, Claude/Codex/GitHub credentials, or LAN access except
+  # llm-server's Ollama.
   # Its .git directory is read-only; edit files and commit from the host.
   # Vibe approves its own tool calls in here, since the container is the boundary.
   vibe:
@@ -186,12 +183,13 @@ services:
 
   # --- OpenCode sessions --------------------------------------------------------
   # One throwaway container per session, started by scripts/opencode.sh, which adds
-  # the project mounts: all of ~/projects read-only, the named projects writable
-  # (their whole .git directory read-only), secret files and opencode/hide.txt
-  # paths empty, and a fresh sanitized read-only config directory. Run it through
-  # opencode.sh, never `docker compose run opencode` directly, so the hiding always
-  # comes with the mounts. Unlike the main container: no GPU, ports, SSH,
-  # Claude/Codex/GitHub credentials, or LAN access except llm-server's Ollama.
+  # the named project mounts only: writable projects have their whole .git
+  # directory read-only; -r/--read projects are read-only; secret files and
+  # opencode/hide.txt paths are empty; and a fresh sanitized read-only config
+  # directory is mounted. Run it through opencode.sh, never
+  # `docker compose run opencode` directly, so the hiding always comes with the
+  # mounts. Unlike the main container: no GPU, ports, SSH, Claude/Codex/GitHub
+  # credentials, or LAN access except llm-server's Ollama.
   opencode:
     profiles: ["opencode"]
     image: agentsafe:latest

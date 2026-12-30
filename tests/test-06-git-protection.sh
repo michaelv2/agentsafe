@@ -79,10 +79,8 @@ for f in "$REPO_ROOT/docker-compose.yml" "$REPO_ROOT/docker-compose.example.yml"
         fail "$(basename "$f") still mounts only .git hooks/config"
     fi
 done
-if grep -q '~/projects/fintools/.git:/workspace/projects/fintools/.git:ro' "$REPO_ROOT/docker-compose.yml"; then
-    : # protected
-else
-    fail "docker-compose.yml does not protect fintools/.git read-only"
+if grep -Eq '^[[:space:]]*-[[:space:]]+~/projects/[^:]+:/workspace/projects/' "$REPO_ROOT/docker-compose.yml"; then
+    fail "docker-compose.yml still mounts projects by default without documented .git protection"
 fi
 
 # git-integrity-check.sh must not execute attacker-written core.fsmonitor.

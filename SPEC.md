@@ -2,7 +2,7 @@
 
 ## Overview
 
-A single **custom Docker container** running in WSL2 with NVIDIA GPU passthrough, accessed via SSH from external devices. The container runs Claude CLI and OpenAI Codex CLI as a non-root user with controlled network egress, volume-mounted workspace, and a GitHub machine user for code access.
+A custom Docker image running in WSL2 with NVIDIA GPU passthrough. The main `agentsafe` container runs Claude CLI and OpenAI Codex CLI as a non-root user with controlled network egress, explicitly mounted projects only, no published ports or SSH, and a GitHub machine user for code access; it is reached only through `docker exec` and is stopped by default. Mistral Vibe and OpenCode run in throwaway containers that mount only the projects named at launch (writable by default, or read-only with `-r`/`--read`).
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -16,18 +16,17 @@ A single **custom Docker container** running in WSL2 with NVIDIA GPU passthrough
 │  │  │   ├── Claude CLI (OAuth)                │  │  │
 │  │  │   ├── Codex CLI (API key)               │  │  │
 │  │  │   ├── Python 3 + venv                   │  │  │
-│  │  │   ├── git (machine user, HTTPS PAT)     │  │  │
-│  │  │   └── sshd (port 2222)                  │  │  │
+│  │  │   └── git (machine user, HTTPS PAT)     │  │  │
 │  │  │                                         │  │  │
 │  │  │   Volumes:                              │  │  │
-│  │  │   ├── /workspace ← host bind mount      │  │  │
-│  │  │   ├── /home/claude/.claude ← config     │  │  │
-│  │  │   └── /home/claude/.ssh ← authorized_keys│ │  │
+│  │  │   ├── /workspace/scratch ← host mount   │  │  │
+│  │  │   ├── explicit projects only            │  │  │
+│  │  │   └── /home/claude/.claude ← config     │  │  │
 │  │  │                                         │  │  │
 │  │  │   Network:                              │  │  │
 │  │  │   ├── ✅ HTTPS outbound (443)           │  │  │
 │  │  │   ├── ✅ Ollama LAN host (11434)        │  │  │
-│  │  │   ├── ✅ SSH inbound (2222)             │  │  │
+│  │  │   ├── ✅ no published inbound ports     │  │  │
 │  │  │   └── ❌ Everything else denied         │  │  │
 │  │  │                                         │  │  │
 │  │  │   GPU: NVIDIA runtime passthrough       │  │  │
@@ -54,11 +53,11 @@ Multi-stage build borrowing patterns from [cabinlab/claude-code-sdk-docker](http
 ### 2. docker-compose.yml
 
 - NVIDIA runtime + GPU device reservation
-- Volume mounts: workspace (read/write), Claude config, SSH authorized_keys, GitHub credentials
-- Port mappings: `2222:22` (SSH); no web app port range by default
+- Volume mounts: scratch workspace (read/write), explicit project mounts only, Claude config, GitHub credentials
+- Port mappings: none; no SSH or web app ports published
 - `cap_drop: ALL` with selective `cap_add` (see Security Hardening)
 - `env_file` for agent API keys (`~/.config/agentsafe/.env`)
-- Restart policy: `unless-stopped`
+- Restart policy: `no`
 
 ### 3. Network Isolation
 
@@ -66,8 +65,7 @@ Custom Docker network with iptables rules applied in entrypoint:
 
 - **Allow:** HTTPS outbound (ports 443, 80) for Claude API, web research, pip, GitHub
 - **Allow:** Ollama LAN host IP on configurable port (default 11434, set via `OLLAMA_HOST` env var, supports `ip:port` format)
-- **Allow:** SSH inbound on port 22 (container-internal, mapped to 2222 externally)
-- **Block:** All other RFC 1918 LAN ranges (prevents lateral movement)
+- **Block:** All other RFC 1918 LAN ranges (prevents lateral movement); no inbound ports are published
 - `/mnt/c` is never in scope (not mounted)
 
 ### 4. GitHub Access via Machine User (HTTPS)
@@ -97,7 +95,7 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 
 ### 6. Codex CLI Authentication
 
-- Run `codex login --device-auth` inside the container (via `scripts/codex.sh` or SSH)
+- Run `codex login --device-auth` inside the container (via `scripts/codex.sh` or `docker exec`)
 - Prints a URL and code — open the URL in any browser and enter the code to authenticate
 - Credentials are stored in `~/.codex/auth.json` inside the container
 - Credentials persist until the container is recreated (`docker compose down` + `up` preserves them; `docker compose down -v` or `docker rm` does not)
@@ -119,11 +117,11 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
   - `DAC_OVERRIDE` — sshd reading authorized_keys
   - `AUDIT_WRITE` — sshd audit logging for PTY sessions
   - `NET_ADMIN`, `NET_RAW` — iptables egress rules
-- `no-new-privileges` is **not** used (incompatible with sshd setuid on child processes)
+- `no-new-privileges` is **not** used on the main service to preserve the optional sshd path; Vibe and OpenCode services enable it
 - No Docker socket mounted (agent cannot control Docker)
+- Main container disables sshd (`AGENTSAFE_NO_SSHD=1`) and publishes no ports
 - `.aiexclude` patterns prevent Claude from reading credentials, SSH keys, `.env`, etc.
 - Python packages installed via `venv` (never `--break-system-packages`)
-- sshd: key-only auth, no root login, no password auth, `StrictModes no` (required for bind-mounted authorized_keys)
 - PAM `pam_loginuid.so` set to `optional` (required for container PTY allocation)
 
 ## File Structure
@@ -169,10 +167,9 @@ agentsafe/
 4. **Run `claude /login`** on host, then copy `~/.claude/.credentials.json` to `~/.config/agentsafe/.credentials.json`
 5. **Codex auth:** Run `scripts/codex.sh login --device-auth` (or set `OPENAI_API_KEY` in `~/.config/agentsafe/.env`)
 6. **Save GitHub PAT** to `~/.config/agentsafe/git-credentials`
-7. **Generate SSH keypair** for remote access, place public key in `~/.config/agentsafe/authorized_keys`
-8. **Create workspace directory** on host
-9. **`docker compose up -d`** to launch
-10. **SSH in** from phone/laptop: `ssh -p 2222 claude@<wsl-ip>`
+7. **Create workspace directory** on host
+8. **Optional main container:** `docker compose up -d`, then connect with `docker exec -it -u claude agentsafe bash`
+9. **Throwaway sessions:** run `scripts/vibe.sh` or `scripts/opencode.sh` with the projects to mount
 
 ## References
 

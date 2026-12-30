@@ -13,11 +13,9 @@ for f in "$REPO_ROOT/docker-compose.yml" "$REPO_ROOT/docker-compose.example.yml"
     assert_contains "$text" ".config/agentsafe" "$(basename "$f") does not reference the host secrets directory"
 done
 
-# Main container must mask secret files in writable projects (same idea as throwaway launchers).
+# Main container has no project mounts by default, so it must not keep stale project masks.
 compose="$(cat "$REPO_ROOT/docker-compose.yml")"
-assert_contains "$compose" "/dev/null:/workspace/projects/memoize/.env:ro" "main compose does not mask memoize/.env"
-assert_contains "$compose" "/dev/null:/workspace/projects/yt-queue/.env:ro" "main compose does not mask yt-queue/.env"
-assert_contains "$compose" "/dev/null:/workspace/projects/fintools/.envrc:ro" "main compose does not mask fintools/.envrc"
+assert_not_contains "$compose" "/dev/null:/workspace/projects/" "main compose still has stale project secret masks"
 
 # start.sh must check the host secrets directory.
 start="$(cat "$REPO_ROOT/scripts/start.sh")"

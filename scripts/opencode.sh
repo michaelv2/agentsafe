@@ -2,20 +2,21 @@
 # opencode.sh — run OpenCode in a throwaway AgentSafe container.
 #
 # Usage: scripts/opencode.sh <project> [project...] --profile <name> [opencode options...]
+#        scripts/opencode.sh -r <project> [project...] -w <project> --profile <name> [...]
 #        scripts/opencode.sh <project> [project...] --config <host-config.json> [opencode options...]
 #        scripts/opencode.sh <project> --shell --profile <name>   # inspect the same mounts
 #
-# Sessions outlive the container (they're saved in data/opencode-data), so to make another project
-# writable mid-session, exit while OpenCode is waiting for input and relaunch with the extra project
-# and -c. Keep the same first project: -c continues the most recent session started in that folder.
+# Only the projects named on the command line are mounted at /workspace/projects/<name>.
+# Positional projects, and those after -w/--write, are writable; projects after -r/--read are
+# read-only. Writable projects have their whole .git directory read-only, so host git cannot run
+# agent-written metadata. Unnamed projects are not mounted at all. The session starts in the first
+# project. To change projects, relaunch; exit while OpenCode waits for input and use -c to continue.
+# Keep the same first project: -c continues the most recent session started in that folder.
 #
-# Every project in ~/projects is readable at /workspace/projects. The ones you name are writable
-# (each with its whole .git directory read-only, so host git cannot run agent-written metadata),
-# and the session starts in the first. To write to another project, relaunch with it named. Edit
-# files and review diffs; the user commits and pushes from the host. Secrets stay hidden:
-# .env/.envrc files, keys and credentials files appear empty, repository opencode config/plugins
-# are hidden, and the folders listed in opencode/hide.txt (credentials, agent transcripts) appear
-# as empty folders. Both lists are rebuilt at every launch.
+# Edit files and review diffs; the user commits and pushes from the host. Secrets stay hidden
+# inside mounted projects: .env/.envrc files, keys and credentials files appear empty, repository
+# opencode config/plugins are hidden, and the folders listed in opencode/hide.txt (credentials,
+# agent transcripts) appear as empty folders. Both lists are rebuilt at every launch.
 #
 # Each run starts a fresh container (the "opencode" service in docker-compose.yml) and removes it on
 # exit, so nothing needs restarting and the main agentsafe container is left alone. The project
@@ -90,27 +91,72 @@ while [[ "$i" -lt "${#RAW[@]}" ]]; do
 done
 set -- "${PASS[@]}"
 
-PROJECTS=()
+declare -a PROJECTS=() PROJECTS_RW=() PROJECTS_RO=()
+PROJECT_MODE="rw"
+
+add_project() {
+    local name="$1" mode="$2" existing
+    if [[ "$name" == */* || "$name" == .* || ! -d "$ROOT/$name" ]]; then
+        echo "Error: no project '$name' in ~/projects" >&2
+        exit 1
+    fi
+    if [[ -L "$ROOT/$name" ]]; then
+        echo "Error: project '$name' is a symlink; refusing mount" >&2
+        exit 1
+    fi
+    for existing in "${PROJECTS[@]}"; do
+        if [[ "$existing" == "$name" ]]; then
+            echo "Error: project '$name' named more than once" >&2
+            exit 1
+        fi
+    done
+    if [[ "$mode" == "rw" ]]; then
+        if project_is_protected "$ROOT" "$name"; then
+            echo "Error: project '$name' is host-control code and cannot be mounted writable" >&2
+            exit 1
+        fi
+        git_layout_is_safe "$ROOT/$name" || exit 1
+        PROJECTS_RW+=("$name")
+    else
+        PROJECTS_RO+=("$name")
+    fi
+    PROJECTS+=("$name")
+}
+
+project_mounted() {
+    local name="$1" existing
+    for existing in "${PROJECTS[@]}"; do
+        [[ "$existing" == "$name" ]] && return 0
+    done
+    return 1
+}
+
 # `run`/`serve` etc. are positional subcommands, not project names: stop parsing
 # projects at the first one (vibe has no subcommands, so vibe.sh doesn't need this)
-while [[ $# -gt 0 && "$1" != -* ]]; do
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -r|--read)
+            PROJECT_MODE="ro"
+            shift
+            continue
+            ;;
+        -w|--write)
+            PROJECT_MODE="rw"
+            shift
+            continue
+            ;;
+        -*)
+            break
+            ;;
+    esac
     case " $1 " in
         *" run "*|*" serve "*|*" mini "*|*" acp "*|*" api "*|*" models "*|*" auth "*|*" mcp "*|*" plugin "*|*" stats "*|*" session "*|*" service "*|*" reload "*|*" machine "*|*" pair "*|*" completions "*|*" upgrade "*|*" update "*|*" uninstall "*|*" wizard "*|*" help "*|*" debug "*) break ;;
     esac
-    if [[ "$1" == */* || "$1" == .* || ! -d "$ROOT/$1" ]]; then
-        echo "Error: no project '$1' in ~/projects" >&2
-        exit 1
-    fi
-    if project_is_protected "$ROOT" "$1"; then
-        echo "Error: project '$1' is host-control code and cannot be mounted writable" >&2
-        exit 1
-    fi
-    git_layout_is_safe "$ROOT/$1" || exit 1
-    PROJECTS+=("$1")
+    add_project "$1" "$PROJECT_MODE"
     shift
 done
 if [[ ${#PROJECTS[@]} -eq 0 ]]; then
-    echo "Usage: $0 <project> [project...] --profile <name>|--config <path> [opencode options...]" >&2
+    echo "Usage: $0 [-r|--read] [-w|--write] <project> [project...] --profile <name>|--config <path> [opencode options...]" >&2
     exit 1
 fi
 
@@ -242,16 +288,20 @@ if [[ "$SHELL_MODE" == "1" ]]; then
     CMD=(bash)
 fi
 
-# All projects read-only; the named ones writable on top. For git repos the
-# whole .git directory stays read-only so host git cannot run agent-written
-# metadata (config, hooks, commondir, index, alternates); edit and commit from
-# the host.
-MOUNTS=(-v "$ROOT:$WS:ro" -v "$CONFIG_TMP:/home/claude/.config/opencode:ro")
-for p in "${PROJECTS[@]}"; do
+# Only the named projects are mounted. For writable git repos the whole .git
+# directory stays read-only so host git cannot run agent-written metadata
+# (config, hooks, commondir, index, alternates); edit and commit from the host.
+MOUNTS=(-v "$CONFIG_TMP:/home/claude/.config/opencode:ro")
+for p in "${PROJECTS_RW[@]}"; do
     MOUNTS+=(-v "$ROOT/$p:$WS/$p")
     if [[ -d "$ROOT/$p/.git" ]]; then
         MOUNTS+=(-v "$ROOT/$p/.git:$WS/$p/.git:ro")
     fi
+    mkdir -p "data/venvs/$p"
+    MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
+done
+for p in "${PROJECTS_RO[@]}"; do
+    MOUNTS+=(-v "$ROOT/$p:$WS/$p:ro")
     mkdir -p "data/venvs/$p"
     MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
 done
@@ -264,7 +314,7 @@ for d in commands agents skills; do
     fi
 done
 
-# Paths listed in opencode/hide.txt show up empty: folders as empty folders, files as empty files
+# Paths listed in opencode/hide.txt show up empty, only inside the named projects.
 mkdir -p data/empty
 chmod 555 data/empty
 HIDDEN_DIRS=()
@@ -273,7 +323,12 @@ while IFS= read -r line; do
     line="${line%"${line##*[![:space:]]}"}"
     if [[ -z "$line" ]]; then
         continue
-    elif [[ -d "$ROOT/$line" ]]; then
+    fi
+    top="${line%%/*}"
+    if ! project_mounted "$top"; then
+        continue
+    fi
+    if [[ -d "$ROOT/$line" ]]; then
         MOUNTS+=(-v "$PWD/data/empty:$WS/$line:ro")
         HIDDEN_DIRS+=("${line%/}/")
     elif [[ -f "$ROOT/$line" ]]; then
@@ -281,8 +336,8 @@ while IFS= read -r line; do
     fi
 done < opencode/hide.txt
 
-# Secret files show up empty, wherever they are (those in hidden folders are covered already).
-# Symlinks are rejected up front if secret-named or escaping a writable project.
+# Secret files show up empty inside mounted projects (those in hidden folders are covered already).
+# Symlinks are rejected up front if secret-named or escaping into container secrets.
 validate_secret_symlinks "$ROOT" "${PROJECTS[@]}" || exit 1
 HIDDEN=0
 while IFS= read -r -d '' f; do
@@ -292,19 +347,24 @@ while IFS= read -r -d '' f; do
     done
     MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
     HIDDEN=$((HIDDEN + 1))
-done < <(find_secret_paths "$ROOT")
-echo "[opencode.sh] writable: ${PROJECTS[*]}; all other projects read-only; $HIDDEN secret files hidden" >&2
+done < <(for p in "${PROJECTS[@]}"; do find_secret_paths "$ROOT/$p"; done)
+rw_display="${PROJECTS_RW[*]:-}"
+ro_display="${PROJECTS_RO[*]:-}"
+[[ -n "$rw_display" ]] || rw_display="(none)"
+[[ -n "$ro_display" ]] || ro_display="(none)"
+echo "[opencode.sh] rw: ${rw_display}; ro: ${ro_display}; other projects not mounted; $HIDDEN secret files hidden" >&2
 
 # Repository-controlled OpenCode config and plugin directories must not load inside the
-# throwaway session; mask them even if OpenCode's project-config disable flag is ignored.
+# throwaway session; mask them in mounted projects even if OpenCode's project-config
+# disable flag is ignored.
 while IFS= read -r -d '' f; do
     rel="${f#"$ROOT/"}"
     MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
-done < <(find "$ROOT" -name .git -prune -o -type f \( -name opencode.json -o -name opencode.jsonc \) -print0 2>/dev/null)
+done < <(for p in "${PROJECTS[@]}"; do find "$ROOT/$p" -name .git -prune -o -type f \( -name opencode.json -o -name opencode.jsonc \) -print0 2>/dev/null; done)
 while IFS= read -r -d '' d; do
     rel="${d#"$ROOT/"}"
     MOUNTS+=(-v "$PWD/data/empty:$WS/$rel:ro")
-done < <(find "$ROOT" -name .git -prune -o -type d \( -name .opencode -o -name .agents \) -print0 2>/dev/null)
+done < <(for p in "${PROJECTS[@]}"; do find "$ROOT/$p" -name .git -prune -o -type d \( -name .opencode -o -name .agents \) -print0 2>/dev/null; done)
 
 # Each named project's .envrc becomes a private map mounted read-only. The container
 # loads it in agentsafe-run after gosu drops root, so it never enters the root

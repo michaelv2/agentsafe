@@ -44,7 +44,10 @@ boundary impact.
    trade-off, and `cap_drop: ALL` already drops the bounding set.
 10. **High — DONE** — Published ports listen on every host interface, so anything an
     agent serves is reachable from the LAN (`docker-compose.yml:24-27`).
-    Decision: remove the web port range; this item is closed once that is done.
+    Decision: removed the web port range and later removed SSH port `2222`
+    too; the main service publishes no ports, disables sshd, does not
+    auto-restart, and mounts only explicit projects. Covered by
+    `tests/test-10-web-ports.sh` and `tests/test-14-main-isolation.sh`.
 11. **High — DONE** — Persistent OpenCode configuration is writable and insufficiently
     sanitized (`scripts/opencode.sh:61-88`). OpenCode now uses an explicit host
     profile/config, generates fresh read-only sanitized config on each launch,
@@ -194,13 +197,15 @@ dangerous variables).
 
 ### 5. Main-container credentials are readable by the agent
 
-**Status: DONE (2026-12-29), with residual risks.** Secret seeds moved out of
-`~/projects/agentsafe/config` to `~/.config/agentsafe`; Compose, `start.sh`, and
-`setup-host.sh` use the new directory and warn when seeds are not root-owned
-mode 600. The main container masks `memoize/.env`, `yt-queue/.env`, and
-`fintools/.envrc` with `/dev/null`. `settings.json` and `.aiexclude` include
-explicit seed/credential names as convenience only. Covered by
-`tests/test-05-credentials.sh`. The live credential copies and `env_file`
+**Status: DONE (2026-12-29; updated 2026-12-30), with residual risks.** Secret
+seeds moved out of `~/projects/agentsafe/config` to `~/.config/agentsafe`;
+Compose, `start.sh`, and `setup-host.sh` use the new directory and warn when
+seeds are not root-owned mode 600. The main container now mounts no projects by
+default; the old `memoize/.env`, `yt-queue/.env`, and `fintools/.envrc` masks
+were removed with those mounts. If a project is later mounted with
+`mount-project.sh`, add explicit secret masks for it. `settings.json` and
+`.aiexclude` include explicit seed/credential names as convenience only.
+Covered by `tests/test-05-credentials.sh`. The live credential copies and `env_file`
 values remain readable by the main-container agent process; scope and rotate
 those credentials on the host (see the secrets checklist kept outside the
 repo note).
@@ -389,9 +394,11 @@ container's remaining need for setuid.
 
 ### 10. Published ports listen on every host interface
 
-**Status: DONE (2026-12-29).** Removed the `8025-8050` web port range from both
-compose files, the Dockerfile `EXPOSE`, `start.sh` reporting, and SPEC. Only
-SSH `2222` remains published. Covered by `tests/test-10-web-ports.sh`.
+**Status: DONE (2026-12-29; expanded 2026-12-30).** Removed the `8025-8050` web
+port range and SSH port `2222` from both compose files, Dockerfile `EXPOSE`,
+`start.sh` reporting, and SPEC. The main container sets `AGENTSAFE_NO_SSHD=1`,
+uses `restart: "no"`, and mounts only explicit projects. Covered by
+`tests/test-10-web-ports.sh` and `tests/test-14-main-isolation.sh`.
 
 `docker-compose.yml:24-27` publishes `2222` and `8025-8050` without a host IP,
 so Docker binds them on `0.0.0.0` on the WSL host. Checked from inside a

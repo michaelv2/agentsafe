@@ -26,7 +26,6 @@ check_file() {
 
 check_file "${SECRETS_DIR}/.credentials.json" "Claude OAuth credentials"
 check_file "${SECRETS_DIR}/git-credentials"   "GitHub machine user credentials"
-check_file "${SECRETS_DIR}/authorized_keys"   "SSH authorized keys"
 
 check_seed_permissions() {
     local file="$1" desc="$2" owner mode
@@ -59,25 +58,12 @@ export CLAUDE_UID="$(id -u)"
 export CLAUDE_GID="$(id -g)"
 docker compose -f "${PROJECT_DIR}/docker-compose.yml" up -d
 
-# Wait for SSH to be ready
-echo "[WAIT] Waiting for SSH..."
-for i in $(seq 1 30); do
-    if docker exec agentsafe pgrep sshd &>/dev/null; then
-        break
-    fi
-    sleep 1
-done
-
 # -------------------------------------------------------------------------
 # Connection info
 # -------------------------------------------------------------------------
-WSL_IP=$(hostname -I | awk '{print $1}')
-
 echo ""
 echo "=== AgentSafe Running ==="
 echo ""
-echo "  SSH from this machine:  ssh -p 2222 claude@localhost"
-echo "  SSH from LAN:           ssh -p 2222 claude@${WSL_IP}"
 echo "  Container shell:        docker exec -it -u claude agentsafe bash"
 echo "  Logs:                   docker compose -f ${PROJECT_DIR}/docker-compose.yml logs -f"
 echo "  Stop:                   docker compose -f ${PROJECT_DIR}/docker-compose.yml down"

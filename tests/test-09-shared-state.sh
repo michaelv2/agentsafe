@@ -18,10 +18,8 @@ done
 
 assert_contains "$local_compose" "./data/huggingface-cache:/home/claude/.cache/huggingface" \
     "docker-compose.yml does not use a container-specific HF cache"
-for p in oracle memoize fintools edgaR yt-queue LLM-caddy SS-caddy; do
-    assert_contains "$local_compose" "./data/venvs/${p}:/home/claude/venvs/${p}" \
-        "docker-compose.yml does not mount venv per project for ${p}"
-done
+assert_not_contains "$local_compose" "./data/venvs/" \
+    "docker-compose.yml still mounts per-project venvs without project mounts"
 
 # Launchers mount only the named projects' venv directories, never the shared parent.
 repo="$TEST_TMP/repo"

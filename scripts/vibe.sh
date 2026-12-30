@@ -2,22 +2,23 @@
 # vibe.sh — run Mistral Vibe in a throwaway AgentSafe container.
 #
 # Usage: scripts/vibe.sh <project> [project...] [vibe options...]
+#        scripts/vibe.sh -r <project> [project...] -w <project> [vibe options...]
 #        scripts/vibe.sh <project> --setup     # first time: store a Vibe-only Mistral key
 #        scripts/vibe.sh <project> --shell     # bash with the same mounts, to check what's visible
 #        scripts/vibe.sh <project> [project...] -c   # continue the last session (e.g. after adding a project)
 #
-# Sessions outlive the container (they're saved in data/vibe), so to make another project writable
-# mid-session, exit while Vibe is waiting for input and relaunch with the extra project and -c.
+# Only the projects named on the command line are mounted at /workspace/projects/<name>.
+# Positional projects, and those after -w/--write, are writable; projects after -r/--read are
+# read-only. Writable projects have their whole .git directory read-only, so host git cannot run
+# agent-written metadata. Unnamed projects are not mounted at all. The session starts in the first
+# project. To change projects, relaunch; exit while Vibe waits for input and use -c to continue.
 # Keep the same first project: -c continues the most recent session started in that folder.
 # --resume without an ID picks from older sessions instead.
 #
-# Every project in ~/projects is readable at /workspace/projects. The ones you name are writable
-# (each with its whole .git directory read-only, so host git cannot run agent-written metadata),
-# and the session starts in the first. To write to another project, relaunch with it named. Edit
-# files and review diffs; the user commits and pushes from the host. Secrets stay hidden:
-# .env/.envrc files, keys and credentials files appear empty, and the folders listed in
-# vibe/hide.txt (credentials, agent transcripts) appear as empty folders. Both lists are rebuilt
-# at every launch.
+# Edit files and review diffs; the user commits and pushes from the host. Secrets stay hidden
+# inside mounted projects: .env/.envrc files, keys and credentials files appear empty, and the
+# folders listed in vibe/hide.txt (credentials, agent transcripts) appear as empty folders. Both
+# lists are rebuilt at every launch.
 #
 # Each run starts a fresh container (the "vibe" service in docker-compose.yml) and removes it on
 # exit, so nothing needs restarting and the main agentsafe container is left alone. The project
@@ -47,22 +48,73 @@ cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
 
-PROJECTS=()
-while [[ $# -gt 0 && "$1" != -* ]]; do
-    if [[ "$1" == */* || "$1" == .* || ! -d "$ROOT/$1" ]]; then
-        echo "Error: no project '$1' in ~/projects" >&2
+declare -a PROJECTS=() PROJECTS_RW=() PROJECTS_RO=()
+PROJECT_MODE="rw"
+SHELL_MODE=0
+
+add_project() {
+    local name="$1" mode="$2" existing
+    if [[ "$name" == */* || "$name" == .* || ! -d "$ROOT/$name" ]]; then
+        echo "Error: no project '$name' in ~/projects" >&2
         exit 1
     fi
-    if project_is_protected "$ROOT" "$1"; then
-        echo "Error: project '$1' is host-control code and cannot be mounted writable" >&2
+    if [[ -L "$ROOT/$name" ]]; then
+        echo "Error: project '$name' is a symlink; refusing mount" >&2
         exit 1
     fi
-    git_layout_is_safe "$ROOT/$1" || exit 1
-    PROJECTS+=("$1")
+    for existing in "${PROJECTS[@]}"; do
+        if [[ "$existing" == "$name" ]]; then
+            echo "Error: project '$name' named more than once" >&2
+            exit 1
+        fi
+    done
+    if [[ "$mode" == "rw" ]]; then
+        if project_is_protected "$ROOT" "$name"; then
+            echo "Error: project '$name' is host-control code and cannot be mounted writable" >&2
+            exit 1
+        fi
+        git_layout_is_safe "$ROOT/$name" || exit 1
+        PROJECTS_RW+=("$name")
+    else
+        PROJECTS_RO+=("$name")
+    fi
+    PROJECTS+=("$name")
+}
+
+project_mounted() {
+    local name="$1" existing
+    for existing in "${PROJECTS[@]}"; do
+        [[ "$existing" == "$name" ]] && return 0
+    done
+    return 1
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -r|--read)
+            PROJECT_MODE="ro"
+            shift
+            continue
+            ;;
+        -w|--write)
+            PROJECT_MODE="rw"
+            shift
+            continue
+            ;;
+        --shell)
+            SHELL_MODE=1
+            shift
+            continue
+            ;;
+        -*)
+            break
+            ;;
+    esac
+    add_project "$1" "$PROJECT_MODE"
     shift
 done
 if [[ ${#PROJECTS[@]} -eq 0 ]]; then
-    echo "Usage: $0 <project> [project...] [vibe options...]" >&2
+    echo "Usage: $0 [-r|--read] [-w|--write] <project> [project...] [vibe options...]" >&2
     exit 1
 fi
 
@@ -112,8 +164,7 @@ PYEOF
 
 # --shell: a bash shell with exactly the mounts and hiding a session gets, to see what it can see
 CMD=(vibe --trust --add-dir "$WS")
-if [[ "${1:-}" == "--shell" ]]; then
-    shift
+if [[ "$SHELL_MODE" == "1" ]]; then
     CMD=(bash)
 fi
 
@@ -123,12 +174,11 @@ if [[ "${CMD[0]}" == vibe && ! -f data/vibe/.env && " $* " != *" --setup "* ]]; 
     exit 1
 fi
 
-# All projects read-only; the named ones writable on top. For git repos the
-# whole .git directory stays read-only so host git cannot run agent-written
-# metadata (config, hooks, commondir, index, alternates); edit and commit from
-# the host.
-MOUNTS=(-v "$ROOT:$WS:ro")
-for p in "${PROJECTS[@]}"; do
+# Only the named projects are mounted. For writable git repos the whole .git
+# directory stays read-only so host git cannot run agent-written metadata
+# (config, hooks, commondir, index, alternates); edit and commit from the host.
+MOUNTS=()
+for p in "${PROJECTS_RW[@]}"; do
     MOUNTS+=(-v "$ROOT/$p:$WS/$p")
     if [[ -d "$ROOT/$p/.git" ]]; then
         MOUNTS+=(-v "$ROOT/$p/.git:$WS/$p/.git:ro")
@@ -136,8 +186,13 @@ for p in "${PROJECTS[@]}"; do
     mkdir -p "data/venvs/$p"
     MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
 done
+for p in "${PROJECTS_RO[@]}"; do
+    MOUNTS+=(-v "$ROOT/$p:$WS/$p:ro")
+    mkdir -p "data/venvs/$p"
+    MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
+done
 
-# Paths listed in vibe/hide.txt show up empty: folders as empty folders, files as empty files
+# Paths listed in vibe/hide.txt show up empty, only inside the named projects.
 mkdir -p data/empty
 chmod 555 data/empty
 HIDDEN_DIRS=()
@@ -146,7 +201,12 @@ while IFS= read -r line; do
     line="${line%"${line##*[![:space:]]}"}"
     if [[ -z "$line" ]]; then
         continue
-    elif [[ -d "$ROOT/$line" ]]; then
+    fi
+    top="${line%%/*}"
+    if ! project_mounted "$top"; then
+        continue
+    fi
+    if [[ -d "$ROOT/$line" ]]; then
         MOUNTS+=(-v "$PWD/data/empty:$WS/$line:ro")
         HIDDEN_DIRS+=("${line%/}/")
     elif [[ -f "$ROOT/$line" ]]; then
@@ -154,8 +214,8 @@ while IFS= read -r line; do
     fi
 done < vibe/hide.txt
 
-# Secret files show up empty, wherever they are (those in hidden folders are covered already).
-# Symlinks are rejected up front if secret-named or escaping a writable project.
+# Secret files show up empty inside mounted projects (those in hidden folders are covered already).
+# Symlinks are rejected up front if secret-named or escaping into container secrets.
 validate_secret_symlinks "$ROOT" "${PROJECTS[@]}" || exit 1
 HIDDEN=0
 while IFS= read -r -d '' f; do
@@ -165,8 +225,12 @@ while IFS= read -r -d '' f; do
     done
     MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
     HIDDEN=$((HIDDEN + 1))
-done < <(find_secret_paths "$ROOT")
-echo "[vibe.sh] writable: ${PROJECTS[*]}; all other projects read-only; $HIDDEN secret files hidden" >&2
+done < <(for p in "${PROJECTS[@]}"; do find_secret_paths "$ROOT/$p"; done)
+rw_display="${PROJECTS_RW[*]:-}"
+ro_display="${PROJECTS_RO[*]:-}"
+[[ -n "$rw_display" ]] || rw_display="(none)"
+[[ -n "$ro_display" ]] || ro_display="(none)"
+echo "[vibe.sh] rw: ${rw_display}; ro: ${ro_display}; other projects not mounted; $HIDDEN secret files hidden" >&2
 
 # Each named project's .envrc becomes a private map mounted read-only. The container
 # loads it in agentsafe-run after gosu drops root, so it never enters the root

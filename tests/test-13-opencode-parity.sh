@@ -105,10 +105,12 @@ assert_not_contains "$args" "/home/claude/.config/opencode/AGENTS.md:ro" \
     "compose still mounts a static AGENTS.md over the generated config"
 
 # Repository-controlled OpenCode config/directories are masked.
-for rel in demo/opencode.json demo/opencode.jsonc demo/sub/opencode.json other/opencode.json; do
+for rel in demo/opencode.json demo/opencode.jsonc demo/sub/opencode.json; do
     assert_contains "$args" "/dev/null:/workspace/projects/${rel}:ro" \
         "repository ${rel} was not hidden from OpenCode"
 done
+assert_not_contains "$args" "/workspace/projects/other" \
+    "opencode.sh touched an unnamed project"
 assert_contains "$args" "$repo/data/empty:/workspace/projects/demo/.opencode:ro" \
     "repository .opencode directory was not hidden"
 assert_contains "$args" "$repo/data/empty:/workspace/projects/demo/.agents:ro" \

@@ -6,4 +6,5 @@ cd "$(dirname "$0")/.."
 export CLAUDE_UID="$(id -u)"
 export CLAUDE_GID="$(id -g)"
 
-docker compose down && docker compose build && docker compose up -d
+# Rebuild the image only; do not start the main container.
+docker compose down && docker compose build
