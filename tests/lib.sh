@@ -71,6 +71,16 @@ EOF
     echo "# host agents" > "$home/.vibe/AGENTS.md"
 }
 
+# Write a minimal fake OpenCode host config for launch tests.
+write_fake_opencode_config() {
+    local home="$1"
+    mkdir -p "$home/.config/opencode"
+    cat > "$home/.config/opencode/opencode.test.json" <<'EOF'
+{"$schema": "https://opencode.ai/config.json", "model": "ollama/test", "providers": {}}
+EOF
+    printf '# host agents\n' > "$home/.config/opencode/AGENTS.md"
+}
+
 # Install a fake docker binary that records its arguments and exits 0.
 install_fake_docker() {
     local bin="$1" log="$2"

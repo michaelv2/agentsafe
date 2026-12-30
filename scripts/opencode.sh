@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # opencode.sh — run OpenCode in a throwaway AgentSafe container.
 #
-# Usage: scripts/opencode.sh <project> [project...] [opencode options...]
-#        scripts/opencode.sh <project> --shell     # bash with the same mounts, to check what's visible
+# Usage: scripts/opencode.sh <project> [project...] --profile <name> [opencode options...]
+#        scripts/opencode.sh <project> [project...] --config <host-config.json> [opencode options...]
+#        scripts/opencode.sh <project> --shell --profile <name>   # inspect the same mounts
 #
 # Sessions outlive the container (they're saved in data/opencode-data), so to make another project
 # writable mid-session, exit while OpenCode is waiting for input and relaunch with the extra project
@@ -12,9 +13,9 @@
 # (each with its whole .git directory read-only, so host git cannot run agent-written metadata),
 # and the session starts in the first. To write to another project, relaunch with it named. Edit
 # files and review diffs; the user commits and pushes from the host. Secrets stay hidden:
-# .env/.envrc files, keys and credentials files appear empty, and the folders listed in
-# opencode/hide.txt (credentials, agent transcripts) appear as empty folders. Both lists are
-# rebuilt at every launch.
+# .env/.envrc files, keys and credentials files appear empty, repository opencode config/plugins
+# are hidden, and the folders listed in opencode/hide.txt (credentials, agent transcripts) appear
+# as empty folders. Both lists are rebuilt at every launch.
 #
 # Each run starts a fresh container (the "opencode" service in docker-compose.yml) and removes it on
 # exit, so nothing needs restarting and the main agentsafe container is left alone. The project
@@ -25,11 +26,14 @@
 # (source .venv/bin/activate, dotenv, PATH_add) are host-only and ignored. The file itself appears
 # empty inside the container, but OpenCode can see every loaded value with `env`.
 #
-# OpenCode's state lives in data/opencode-data (opencode.db, sessions, logs). Its config is
-# generated fresh on every launch from ~/.config/opencode, with secret fields/auth headers stripped
-# and `~/projects` paths rewritten to /workspace/projects, then mounted read-only (edit the host
-# config; in-container changes do not persist). Host ~/.config/opencode/commands and
-# ~/.claude/AGENTS.md are mounted read-only on top.
+# OpenCode's config is generated fresh on every launch from the selected host profile:
+#   --profile <name>  reads ~/.config/opencode/opencode.<name>.json
+#   --config <path>   reads that host JSON file
+# The profile is explicit so local-model and hosted-model permission sets do not mix by accident.
+# Secret fields/auth headers are stripped, container overrides disable updates and sharing,
+# `~/projects` paths are rewritten, and AGENTS.md combines the host global file with
+# opencode/AGENTS.container.md. The generated directory is mounted read-only; edit the host config.
+# Host commands/, agents/, and skills/ directories are mounted read-only into it.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,12 +44,58 @@ cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
 
+# Pull out launcher options wherever they appear, leaving OpenCode args in order.
+RAW=("$@")
+PASS=()
+PROFILE=""
+CONFIG_PATH=""
+SHELL_MODE=0
+i=0
+while [[ "$i" -lt "${#RAW[@]}" ]]; do
+    arg="${RAW[$i]}"
+    case "${arg}" in
+        --profile)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --profile requires a name" >&2
+                exit 1
+            fi
+            PROFILE="${RAW[$((i + 1))]}"
+            i=$((i + 2))
+            ;;
+        --profile=*)
+            PROFILE="${arg#*=}"
+            i=$((i + 1))
+            ;;
+        --config)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --config requires a path" >&2
+                exit 1
+            fi
+            CONFIG_PATH="${RAW[$((i + 1))]}"
+            i=$((i + 2))
+            ;;
+        --config=*)
+            CONFIG_PATH="${arg#*=}"
+            i=$((i + 1))
+            ;;
+        --shell)
+            SHELL_MODE=1
+            i=$((i + 1))
+            ;;
+        *)
+            PASS+=("${arg}")
+            i=$((i + 1))
+            ;;
+    esac
+done
+set -- "${PASS[@]}"
+
 PROJECTS=()
 # `run`/`serve` etc. are positional subcommands, not project names: stop parsing
 # projects at the first one (vibe has no subcommands, so vibe.sh doesn't need this)
 while [[ $# -gt 0 && "$1" != -* ]]; do
     case " $1 " in
-        *" run "*|*" serve "*|*" mini "*|*" acp "*|*" api "*|*" models "*|*" auth "*|*" mcp "*|*" plugin "*|*" stats "*|*" session "*|*" service "*|*" reload "*|*" machine "*|*" pair "*|*" completions "*|*" upgrade "*|*" update "*|*" uninstall "*|*" wizard "*|*" help "*) break ;;
+        *" run "*|*" serve "*|*" mini "*|*" acp "*|*" api "*|*" models "*|*" auth "*|*" mcp "*|*" plugin "*|*" stats "*|*" session "*|*" service "*|*" reload "*|*" machine "*|*" pair "*|*" completions "*|*" upgrade "*|*" update "*|*" uninstall "*|*" wizard "*|*" help "*|*" debug "*) break ;;
     esac
     if [[ "$1" == */* || "$1" == .* || ! -d "$ROOT/$1" ]]; then
         echo "Error: no project '$1' in ~/projects" >&2
@@ -60,12 +110,46 @@ while [[ $# -gt 0 && "$1" != -* ]]; do
     shift
 done
 if [[ ${#PROJECTS[@]} -eq 0 ]]; then
-    echo "Usage: $0 <project> [project...] [opencode options...]" >&2
+    echo "Usage: $0 <project> [project...] --profile <name>|--config <path> [opencode options...]" >&2
     exit 1
 fi
 
-# OpenCode state persists, but config is generated fresh from the host on every launch,
-# sanitized, and mounted read-only. In-container config changes do not carry forward.
+# Resolve the explicitly selected host config profile.
+if [[ -n "$PROFILE" && -n "$CONFIG_PATH" ]]; then
+    echo "Error: choose either --profile <name> or --config <path>, not both" >&2
+    exit 1
+elif [[ -n "$PROFILE" ]]; then
+    if [[ ! "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+        echo "Error: invalid profile name '$PROFILE'" >&2
+        exit 1
+    fi
+    CONFIG_SRC="$HOME/.config/opencode/opencode.${PROFILE}.json"
+    CONFIG_LABEL="profile '${PROFILE}'"
+elif [[ -n "$CONFIG_PATH" ]]; then
+    case "$CONFIG_PATH" in
+        \~/*) CONFIG_PATH="$HOME/${CONFIG_PATH#\~/}" ;;
+        \~) CONFIG_PATH="$HOME" ;;
+    esac
+    CONFIG_SRC="$CONFIG_PATH"
+    CONFIG_LABEL="config '${CONFIG_SRC}'"
+else
+    echo "Error: choose an OpenCode config explicitly: --profile <name> or --config <path>" >&2
+    for f in "$HOME/.config/opencode"/opencode.*.json; do
+        [[ -f "$f" ]] || continue
+        name="${f##*/}"
+        name="${name#opencode.}"
+        name="${name%.json}"
+        echo "  available profile: ${name}" >&2
+    done
+    exit 1
+fi
+if [[ ! -f "$CONFIG_SRC" ]]; then
+    echo "Error: OpenCode config not found: ${CONFIG_SRC}" >&2
+    exit 1
+fi
+
+# OpenCode state persists, but config is generated fresh from the selected host
+# profile on every launch, sanitized, and mounted read-only.
 mkdir -p -m 700 data/opencode-data
 CONFIG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-opencode-config.XXXXXX")"
 chmod 700 "$CONFIG_TMP"
@@ -79,22 +163,27 @@ cleanup_files() {
     fi
 }
 trap cleanup_files EXIT
-python3 - "$HOME/.config/opencode" "$CONFIG_TMP" <<'PYEOF'
-import json, os, sys
+python3 - "$CONFIG_SRC" "$CONFIG_TMP" "$HOME/.config/opencode" <<'PYEOF'
+import json, os, re, sys
 
-src, dst = sys.argv[1], sys.argv[2]
-SECRET_KEYS = {
-    "apikey", "token", "accesstoken", "refreshtoken", "secret",
-    "clientsecret", "password", "authorization", "xapikey", "cookie",
-    "credentials", "privatekey",
-}
+src, dst, host_config_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+SECRET_KEYS = {"cookie"}
+SECRET_SUFFIXES = (
+    "apikey", "token", "secret", "password", "credential", "credentials",
+    "authorization", "privatekey", "cookie",
+)
+
+def is_secret_key(key):
+    norm = re.sub(r"[^a-z0-9]", "", key.lower())
+    if norm in SECRET_KEYS:
+        return True
+    return any(norm.endswith(suffix) for suffix in SECRET_SUFFIXES)
 
 def sanitize(node):
     if isinstance(node, dict):
         out = {}
         for key, value in node.items():
-            norm = key.lower().replace("-", "").replace("_", "")
-            if norm in SECRET_KEYS:
+            if is_secret_key(key):
                 continue
             out[key] = sanitize(value)
         return out
@@ -102,35 +191,54 @@ def sanitize(node):
         return [sanitize(item) for item in node]
     return node
 
-def write_sanitized(name, required=True):
-    path = os.path.join(src, name)
-    if not os.path.isfile(path):
-        return
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as exc:
-        if required:
-            raise
-        print(f"[opencode.sh] warning: skipping unsanitizable {name}: {exc}", file=sys.stderr)
-        return
-    data = sanitize(data)
+def write_json(out_name, data):
     text = json.dumps(data, indent=2).replace("~/projects", "/workspace/projects")
-    out = os.path.join(dst, name)
+    out = os.path.join(dst, out_name)
     with open(out, "w", encoding="utf-8") as f:
         f.write(text + "\n")
     os.chmod(out, 0o600)
 
-write_sanitized("opencode.json", required=True)
-write_sanitized("cli.json", required=False)
+with open(src, encoding="utf-8") as f:
+    cfg = json.load(f)
+cfg = sanitize(cfg)
+# Container overrides: the image pins OpenCode, and sharing is not part of the sandbox.
+cfg["update"] = "disable"
+cfg["share"] = "disabled"
+cfg["autoupdate"] = False
+write_json("opencode.json", cfg)
+
+cli_src = os.path.join(host_config_dir, "cli.json")
+if os.path.isfile(cli_src):
+    try:
+        with open(cli_src, encoding="utf-8") as f:
+            cli = json.load(f)
+    except Exception as exc:
+        print(f"[opencode.sh] warning: skipping unsanitizable cli.json: {exc}", file=sys.stderr)
+    else:
+        write_json("cli.json", sanitize(cli))
 PYEOF
-echo "[opencode.sh] generated sanitized OpenCode config from ~/.config/opencode (read-only)" >&2
+
+HOST_AGENTS=""
+if [[ -f "$HOME/.config/opencode/AGENTS.md" ]]; then
+    HOST_AGENTS="$HOME/.config/opencode/AGENTS.md"
+elif [[ -f "$HOME/.claude/AGENTS.md" ]]; then
+    HOST_AGENTS="$HOME/.claude/AGENTS.md"
+fi
+{
+    if [[ -n "$HOST_AGENTS" ]]; then
+        cat "$HOST_AGENTS"
+        printf '\n'
+    fi
+    cat opencode/AGENTS.container.md
+} > "$CONFIG_TMP/AGENTS.md"
+chmod 600 "$CONFIG_TMP/AGENTS.md"
+echo "[opencode.sh] generated sanitized OpenCode config from ${CONFIG_LABEL} (read-only)" >&2
 
 # --shell: a bash shell with exactly the mounts and hiding a session gets, to see what it can see
 # --standalone: a private server for this container, so no background service lingers after exit
-CMD=(opencode --standalone)
-if [[ "${1:-}" == "--shell" ]]; then
-    shift
+# --auto: container is the boundary, so approve OpenCode tool calls like Vibe-safe
+CMD=(opencode --standalone --auto)
+if [[ "$SHELL_MODE" == "1" ]]; then
     CMD=(bash)
 fi
 
@@ -146,6 +254,14 @@ for p in "${PROJECTS[@]}"; do
     fi
     mkdir -p "data/venvs/$p"
     MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
+done
+
+# Host custom components stay read-only, mounted into the generated config dir.
+for d in commands agents skills; do
+    if [[ -d "$HOME/.config/opencode/$d" ]]; then
+        mkdir -p "$CONFIG_TMP/$d"
+        MOUNTS+=(-v "$HOME/.config/opencode/$d:/home/claude/.config/opencode/$d:ro")
+    fi
 done
 
 # Paths listed in opencode/hide.txt show up empty: folders as empty folders, files as empty files
@@ -178,6 +294,17 @@ while IFS= read -r -d '' f; do
     HIDDEN=$((HIDDEN + 1))
 done < <(find_secret_paths "$ROOT")
 echo "[opencode.sh] writable: ${PROJECTS[*]}; all other projects read-only; $HIDDEN secret files hidden" >&2
+
+# Repository-controlled OpenCode config and plugin directories must not load inside the
+# throwaway session; mask them even if OpenCode's project-config disable flag is ignored.
+while IFS= read -r -d '' f; do
+    rel="${f#"$ROOT/"}"
+    MOUNTS+=(-v "/dev/null:$WS/$rel:ro")
+done < <(find "$ROOT" -name .git -prune -o -type f \( -name opencode.json -o -name opencode.jsonc \) -print0 2>/dev/null)
+while IFS= read -r -d '' d; do
+    rel="${d#"$ROOT/"}"
+    MOUNTS+=(-v "$PWD/data/empty:$WS/$rel:ro")
+done < <(find "$ROOT" -name .git -prune -o -type d \( -name .opencode -o -name .agents \) -print0 2>/dev/null)
 
 # Each named project's .envrc becomes a private map mounted read-only. The container
 # loads it in agentsafe-run after gosu drops root, so it never enters the root

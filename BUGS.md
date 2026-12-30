@@ -38,15 +38,18 @@ boundary impact.
 8. **High — DONE** — Network rules have gaps and trust `OLLAMA_HOSTS`
    (`entrypoint.sh:115-172`).
 9. **High — DONE** — Main container has writable host-side shared state
-   (`docker-compose.yml:84-102`, `131-149`). The real risk is shared Hugging
-   Face cache, Cortex memory, and venvs; `no-new-privileges` is a documented
-   sshd trade-off, and `cap_drop: ALL` already drops the bounding set.
+   (`docker-compose.yml:84-102`, `131-149`). The real risk was shared Hugging
+   Face cache, Cortex memory, and venvs; HF and venvs are separated,
+   `claude-cortex` was removed, `no-new-privileges` is a documented sshd
+   trade-off, and `cap_drop: ALL` already drops the bounding set.
 10. **High — DONE** — Published ports listen on every host interface, so anything an
     agent serves is reachable from the LAN (`docker-compose.yml:24-27`).
     Decision: remove the web port range; this item is closed once that is done.
 11. **High — DONE** — Persistent OpenCode configuration is writable and insufficiently
-    sanitized (`scripts/opencode.sh:61-88`). Vibe's config is overwritten from
-    the host at every launch, so the Vibe persistence claim was dropped.
+    sanitized (`scripts/opencode.sh:61-88`). OpenCode now uses an explicit host
+    profile/config, generates fresh read-only sanitized config on each launch,
+    and masks repository-controlled config/plugins. Vibe's config is overwritten
+    from the host at every launch, so the Vibe persistence claim was dropped.
 
 **LOW**
 
@@ -55,9 +58,9 @@ boundary impact.
     denylists are not a boundary against Bash.
 13. **Low** — Supply-chain and build hardening (`Dockerfile`). Real build-time
     risk, but hygiene rather than a live runtime agent path.
-14. **Low** — `entrypoint.sh` registers an MCP server from an agent-writable
-    path (`entrypoint.sh:192-196`). Proposed drop as a security finding: it
-    runs as the same `claude` user, and the path likely does not exist.
+14. **Low — CLOSED** — `entrypoint.sh` registers an MCP server from an agent-writable
+    path (`entrypoint.sh:192-196`). Proposed drop as a security finding; the
+    `claude-cortex` project and MCP registration were removed on 2026-12-30.
 15. **Low** — Normal start can leave an old image running
     (`scripts/start.sh:33-39`). Operational risk; security fixes may be inactive.
 16. **Low** — Documentation drift (`SPEC.md`). Proposed drop from the security
@@ -354,13 +357,15 @@ findings must be fixed first.
 
 ### 9. Main container has no `no-new-privileges` and writable host-side shared state
 
-**Status: DONE (2026-12-29).** Hugging Face cache and Cortex memory now live
-under container-private `data/` directories, not `~/.cache/huggingface` or
-`~/.claude-cortex`. Shared `data/venvs` is gone; the main compose file and both
-launchers mount only named projects' venv directories. `no-new-privileges`
-remains a documented sshd trade-off. Covered by `tests/test-09-shared-state.sh`.
-Host-side Cortex entries now need a deliberate copy/sync step; cached HF models
-will be downloaded again into the container cache.
+**Status: DONE (2026-12-29; updated 2026-12-30).** Hugging Face cache lives
+under the container-private `data/huggingface-cache` directory, not
+`~/.cache/huggingface`. Shared `data/venvs` is gone; the main compose file and
+both launchers mount only named projects' venv directories.
+`no-new-privileges` remains a documented sshd trade-off. Covered by
+`tests/test-09-shared-state.sh`. `claude-cortex` was retired on 2026-12-30 and
+all Cortex mounts, environment, hooks, and MCP registration were removed
+(`tests/test-12-cortex-removal.sh`). Cached HF models will be downloaded again
+into the container cache.
 
 The main service omits `security_opt: no-new-privileges` (present on the
 throwaway services). Setuid-root binaries combined with the missing capability
@@ -406,14 +411,20 @@ state explicitly in the README whether SSH is meant to be LAN-wide.
 
 ### 11. Persistent agent configuration is writable and insufficiently sanitized
 
-**Status: DONE (2026-12-29).** `scripts/opencode.sh` now generates a fresh
-sanitized config directory from `~/.config/opencode` on every launch, mounts it
-read-only at `/home/claude/.config/opencode`, and removes it on exit. Secret
-fields and auth headers are stripped recursively from `opencode.json` and
-`cli.json`; other files such as `service.json` are not copied. OpenCode state
-in `data/opencode-data` still persists. Covered by
-`tests/test-11-opencode-config.sh`. Edit `~/.config/opencode/opencode.json` on
-the host; changes made inside a session no longer persist.
+**Status: DONE (2026-12-29; expanded 2026-12-30).** `scripts/opencode.sh`
+generates a fresh sanitized config directory from an explicitly selected host
+profile (`--profile <name>` → `~/.config/opencode/opencode.<name>.json`, or
+`--config <path>`), mounts it read-only at `/home/claude/.config/opencode`, and
+removes it on exit. Secret fields and auth headers are stripped recursively
+from the selected config and `cli.json`; updates and sharing are disabled;
+other files such as `service.json` are not copied. The generated `AGENTS.md`
+combines host instructions with `opencode/AGENTS.container.md`; host
+`commands/`, `agents/`, and `skills/` mount read-only; repository-controlled
+`opencode.json(c)`, `.opencode`, and `.agents` paths are masked; OpenCode runs
+with `--standalone --auto`. OpenCode state in `data/opencode-data` still
+persists. Covered by `tests/test-11-opencode-config.sh` and
+`tests/test-13-opencode-parity.sh`. Edit the host profile; changes made inside
+a session no longer persist.
 
 `scripts/opencode.sh:61-88` seeds `opencode.json` once and copies `cli.json`
 verbatim with no secret stripping. `data/opencode-config` is mounted read-write
@@ -453,6 +464,10 @@ These are build-time risks rather than runtime agent escapes, but they matter
 if the sandbox is meant to run untrusted agents with network access.
 
 ### 14. `entrypoint.sh` registers an MCP server from an agent-writable path
+
+**Status: CLOSED (2026-12-30).** `claude-cortex` is no longer used; the MCP
+registration and all Cortex project mounts/env/hooks were removed.
+`tests/test-12-cortex-removal.sh` checks the removal.
 
 `entrypoint.sh:192-196` checks `/workspace/claude-cortex-core/dist/index.js`.
 `/workspace` is not a host mount except for `scratch` and `projects`, and it is

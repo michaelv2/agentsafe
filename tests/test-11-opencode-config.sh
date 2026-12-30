@@ -43,7 +43,7 @@ exit 0
 EOF
 chmod +x "$bin/docker"
 
-(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/opencode.sh demo --shell >/dev/null)
+(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/opencode.sh demo --shell --config "$home/.config/opencode/opencode.json" >/dev/null)
 args="$(read_fake_docker_log "$log")"
 assert_contains "$args" ":/home/claude/.config/opencode:ro" "opencode config is not mounted read-only"
 assert_not_contains "$args" "data/opencode-config" "opencode.sh still mounts persistent data/opencode-config"
@@ -76,7 +76,7 @@ with open(p, "w") as f:
     json.dump(d, f)
 PY
 : > "$log"
-(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/opencode.sh demo --shell >/dev/null)
+(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/opencode.sh demo --shell --config "$home/.config/opencode/opencode.json" >/dev/null)
 cfg="$(cat "$capture/opencode.json")"
 assert_contains "$cfg" "new-launch" "second launch did not regenerate config from host"
 

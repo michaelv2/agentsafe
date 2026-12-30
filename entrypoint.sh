@@ -186,16 +186,7 @@ main() {
     echo "[agentsafe] IPv6 network egress rules applied"
 
     # =========================================================================
-    # 7. Register Cortex MCP memory server (if available in workspace)
-    # =========================================================================
-    local cortex_index="/workspace/claude-cortex-core/dist/index.js"
-    if [ -f "${cortex_index}" ]; then
-        /usr/bin/gosu ${CLAUDE_USER} /usr/local/bin/claude mcp add --scope user memory node "${cortex_index}" 2>/dev/null || true
-        echo "[agentsafe] Cortex MCP memory server registered"
-    fi
-
-    # =========================================================================
-    # 8. Start SSH server
+    # 7. Start SSH server
     # =========================================================================
     if [ "${AGENTSAFE_NO_SSHD:-0}" = "1" ]; then
         echo "[agentsafe] sshd skipped (AGENTSAFE_NO_SSHD=1)"
@@ -206,7 +197,7 @@ main() {
     fi
 
     # =========================================================================
-    # 9. Drop to non-root user and exec CMD
+    # 8. Drop to non-root user and exec CMD
     # =========================================================================
     echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
     exec /usr/bin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"

@@ -6,7 +6,7 @@ See [SPEC.md](SPEC.md) for architecture, security details, and setup instruction
 
 ## Throwaway sessions: Vibe and OpenCode
 
-`scripts/vibe.sh` and `scripts/opencode.sh` start Vibe or OpenCode in a fresh container that is removed when you exit, so the main `agentsafe` container is left alone and nothing needs restarting. Both scripts take the same arguments: one or more project names from `~/projects`, followed by options for the tool.
+`scripts/vibe.sh` and `scripts/opencode.sh` start Vibe or OpenCode in a fresh container that is removed when you exit, so the main `agentsafe` container is left alone and nothing needs restarting. Both take one or more project names from `~/projects`, followed by options for the tool. OpenCode also requires an explicit config profile (`--profile <name>` or `--config <path>`) so local-model and hosted-model permission sets are never mixed by accident.
 
 Run these on the host, from the repository's `scripts/` folder:
 
@@ -14,12 +14,16 @@ Run these on the host, from the repository's `scripts/` folder:
 alias vibe-safe='~/projects/agentsafe/scripts/vibe.sh'
 alias opencode-safe='~/projects/agentsafe/scripts/opencode.sh'
 
-opencode-safe myproject                      # session starts in ~/projects/myproject
-opencode-safe myproject other-project        # both are writable; the session starts in the first
-opencode-safe myproject -c                   # continue the most recent session started in that folder
-opencode-safe myproject --shell              # bash with the same mounts, to check what is visible
-opencode-safe myproject run "fix the test"   # subcommands and options are passed through
+opencode-safe myproject --profile local      # reads ~/.config/opencode/opencode.local.json
+opencode-safe myproject --profile hosted     # reads ~/.config/opencode/opencode.hosted.json
+opencode-safe myproject --config ~/opencode.other.json
+opencode-safe myproject other-project --profile local   # both writable; starts in the first
+opencode-safe myproject --profile local -c   # continue the most recent session in that folder
+opencode-safe myproject --profile local --shell   # bash with the same mounts
+opencode-safe myproject --profile local run "fix the test"
 ```
+
+Local-model permission sets should stay separate from hosted-model ones. Note that a throwaway session still has the AgentSafe network policy (no LAN except Ollama), so an SSH-to-router permission is not reachable inside this container even with a local profile.
 
 ### What a session can see
 
@@ -36,7 +40,7 @@ opencode-safe myproject run "fix the test"   # subcommands and options are passe
 |---|---|---|
 | Compose service | `vibe` | `opencode` |
 | State kept between runs | `data/vibe` | `data/opencode-data` |
-| First-run setup | `vibe-safe <project> --setup` stores a Vibe-only Mistral key | None: the config is seeded from `~/.config/opencode/opencode.json` |
+| First-run setup | `vibe-safe <project> --setup` stores a Vibe-only Mistral key | Create `~/.config/opencode/opencode.<profile>.json`; select it with `--profile <name>` |
 | Continue the last session | `-c` | `-c` |
 
 ### Things to know before the first OpenCode run
@@ -47,5 +51,6 @@ opencode-safe myproject run "fix the test"   # subcommands and options are passe
   docker build --build-arg CLAUDE_UID="$(id -u)" --build-arg CLAUDE_GID="$(id -g)" -t agentsafe:latest .
   ```
 
-- **Config is regenerated and sanitized on every launch.** `opencode.sh` reads `~/.config/opencode/opencode.json` and `cli.json`, strips secret fields and auth headers recursively, rewrites `~/projects` paths to `/workspace/projects`, and mounts the generated directory read-only. Edit the host config; changes made inside the container do not persist. Cloud providers won't work inside the container; Ollama on `llm-server` is the intended provider. The old `data/opencode-config` directory is no longer mounted.
+- **Config is regenerated and sanitized on every launch.** `opencode.sh` reads the selected profile (`~/.config/opencode/opencode.<name>.json` or `--config <path>`) plus `cli.json`, strips secret fields and auth headers recursively, forces `update: disable` and `share: disabled`, rewrites `~/projects` paths to `/workspace/projects`, and mounts the generated directory read-only. It also generates `AGENTS.md` from the host global instructions plus `opencode/AGENTS.container.md`, mounts host `commands/`, `agents/`, and `skills/` read-only, and hides repository-controlled `opencode.json`, `opencode.jsonc`, `.opencode`, and `.agents` paths. Edit the host profile; changes made inside the container do not persist. Cloud providers won't work inside the container; Ollama on `llm-server` is the intended provider. The old `data/opencode-config` directory is no longer mounted.
+- **Tool calls are auto-approved in the sandbox.** OpenCode runs with `--standalone --auto`; the container boundary is the security control, matching Vibe-safe.
 - **Sessions outlive the container.** They are saved in `data/opencode-data`, so `-c` finds the last one after a restart.

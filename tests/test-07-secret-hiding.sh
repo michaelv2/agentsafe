@@ -6,6 +6,7 @@ repo="$TEST_TMP/repo"
 make_script_repo "$repo"
 home="$TEST_TMP/home"
 write_fake_vibe_config "$home"
+write_fake_opencode_config "$home"
 proj="$home/projects/demo"
 mkdir -p "$proj/.aws" "$proj/.docker" "$proj/.kube" "$proj/.git" \
          "$proj/.venv/lib" "$proj/node_modules/pkg" "$proj/sub"
@@ -25,7 +26,9 @@ install_fake_docker "$bin" "$log"
 
 for script in vibe.sh opencode.sh; do
     : > "$log"
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null)
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null)
     args="$(read_fake_docker_log "$log")"
     for f in \
         .aws/credentials .docker/config.json .kube/config .npmrc .pypirc .pgpass \
@@ -40,8 +43,10 @@ done
 # Secret-named symlinks must be rejected, not silently followed/passed through.
 ln -s /etc/hostname "$home/projects/demo/.env"
 for script in vibe.sh opencode.sh; do
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
     set +e
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null 2>&1)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null 2>&1)
     rc=$?
     set -e
     if [[ $rc -eq 0 ]]; then
@@ -53,8 +58,10 @@ rm "$home/projects/demo/.env"
 # A symlink in a writable project that escapes the project must also be rejected.
 ln -s /home/claude/.vibe/.env "$home/projects/demo/leak"
 for script in vibe.sh opencode.sh; do
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
     set +e
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null 2>&1)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null 2>&1)
     rc=$?
     set -e
     if [[ $rc -eq 0 ]]; then

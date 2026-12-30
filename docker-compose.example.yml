@@ -73,11 +73,6 @@ services:
       # HuggingFace cache — container-private, never the host's cache:
       # - ./data/huggingface-cache:/home/claude/.cache/huggingface
 
-      # Cortex memory — runtime (read-only) and container-private data (not host memory)
-      # Requires claude-cortex-core to be cloned and built on the host
-      # - ~/projects/claude-cortex-core:/opt/cortex:ro
-      # - ./data/claude-cortex:/home/claude/.claude-cortex
-
     # --- Environment ---
     env_file:
       - ${HOME}/.config/agentsafe/.env
@@ -89,9 +84,6 @@ services:
       # Ollama host on LAN — use IP address, optional port (default 11434)
       # Example: 192.168.1.50 or 192.168.1.50:11434
       - OLLAMA_HOST=
-
-      # Cortex memory path (matches volume mount, optional)
-      # - CORTEX_PATH=/opt/cortex
 
       # Appearance
       - TERM=xterm-256color
@@ -205,17 +197,17 @@ services:
     image: agentsafe:latest
     hostname: agentsafe-opencode
     volumes:
-      # Config is generated fresh from ~/.config/opencode by opencode.sh and
-      # mounted read-only; OpenCode state below persists across sessions.
-      # OpenCode's state (opencode.db, sessions, logs) — persists across sessions
+      # Config is generated fresh from the selected host profile by opencode.sh,
+      # sanitized, and mounted read-only; OpenCode state below persists across sessions.
+      # Host commands/agents/skills are mounted read-only by opencode.sh.
       - ./data/opencode-data:/home/claude/.local/share/opencode
-      # Per-project container virtualenvs: opencode.sh mounts only the named project's venv dir
-      # Your custom commands, read-only: edit them on the host
-      - ~/.config/opencode/commands:/home/claude/.config/opencode/commands:ro
-      # Shared agent instructions, read-only
-      - ~/.claude/AGENTS.md:/home/claude/.config/opencode/AGENTS.md:ro
     environment:
       - AGENTSAFE_NO_SSHD=1
+      # Ignore repository-controlled OpenCode config/rules/components and host plugin
+      # discovery; opencode.sh also masks repo opencode.json/.opencode/.agents paths.
+      - OPENCODE_DISABLE_PROJECT_CONFIG=1
+      - OPENCODE_DISABLE_CLAUDE_CODE=1
+      - OPENCODE_DISABLE_AUTOUPDATE=1
       # llm-server's Ollama is the one LAN address allowed (port 11434)
       - OLLAMA_HOSTS=   # e.g. 192.168.1.50
       - GIT_TERMINAL_PROMPT=0   # a push fails at once instead of waiting for a login

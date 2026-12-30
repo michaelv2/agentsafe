@@ -7,6 +7,7 @@ make_script_repo "$repo"
 home="$TEST_TMP/home"
 mkdir -p "$home/projects/agentsafe"
 write_fake_vibe_config "$home"
+write_fake_opencode_config "$home"
 mkdir -p "$home/projects/agentsafe"
 # A symlink alias must not bypass the check either.
 ln -s agentsafe "$home/projects/agentsafe-link"

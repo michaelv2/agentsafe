@@ -7,6 +7,7 @@ make_script_repo "$repo"
 home="$TEST_TMP/home"
 mkdir -p "$home/projects/demo"
 write_fake_vibe_config "$home"
+write_fake_opencode_config "$home"
 cat > "$home/projects/demo/.envrc" <<'EOF'
 export SAFE_VAR=hello
 LD_PRELOAD=/workspace/projects/demo/payload.so
@@ -39,7 +40,9 @@ chmod +x "$bin/docker"
 
 for script in vibe.sh opencode.sh; do
     rm -f "$log" "$captured" "$captured_mode"
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null)
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null)
     args="$(read_fake_docker_log "$log")"
     assert_not_contains "$args" "--env-from-file" "$script still passes .envrc as container-wide env"
     assert_contains "$args" ":/run/agentsafe-env:ro" "$script does not mount the parsed env file"

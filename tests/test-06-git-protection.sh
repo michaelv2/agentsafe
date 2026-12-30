@@ -6,6 +6,7 @@ repo="$TEST_TMP/repo"
 make_script_repo "$repo"
 home="$TEST_TMP/home"
 write_fake_vibe_config "$home"
+write_fake_opencode_config "$home"
 proj="$home/projects/demo"
 mkdir -p "$proj/.git/hooks" "$proj/.git/info"
 printf 'ref: refs/heads/main\n' > "$proj/.git/HEAD"
@@ -16,7 +17,9 @@ install_fake_docker "$bin" "$log"
 
 for script in vibe.sh opencode.sh; do
     : > "$log"
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null)
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null)
     args="$(read_fake_docker_log "$log")"
     assert_contains "$args" "-v" "$script did not pass docker -v flags"
     expected="$proj/.git:/workspace/projects/demo/.git:ro"

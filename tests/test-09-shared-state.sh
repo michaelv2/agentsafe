@@ -18,8 +18,6 @@ done
 
 assert_contains "$local_compose" "./data/huggingface-cache:/home/claude/.cache/huggingface" \
     "docker-compose.yml does not use a container-specific HF cache"
-assert_contains "$local_compose" "./data/claude-cortex:/home/claude/.claude-cortex" \
-    "docker-compose.yml does not use a container-specific Cortex store"
 for p in oracle memoize fintools edgaR yt-queue LLM-caddy SS-caddy; do
     assert_contains "$local_compose" "./data/venvs/${p}:/home/claude/venvs/${p}" \
         "docker-compose.yml does not mount venv per project for ${p}"
@@ -30,13 +28,16 @@ repo="$TEST_TMP/repo"
 make_script_repo "$repo"
 home="$TEST_TMP/home"
 write_fake_vibe_config "$home"
+write_fake_opencode_config "$home"
 mkdir -p "$home/projects/demo" "$home/projects/other"
 bin="$TEST_TMP/bin"
 log="$TEST_TMP/docker.log"
 install_fake_docker "$bin" "$log"
 for script in vibe.sh opencode.sh; do
     : > "$log"
-    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell >/dev/null)
+    extra=()
+    [[ "$script" == "opencode.sh" ]] && extra=(--profile test)
+    (cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash "scripts/$script" demo --shell "${extra[@]}" >/dev/null)
     args="$(read_fake_docker_log "$log")"
     assert_contains "$args" "$repo/data/venvs/demo:/home/claude/venvs/demo" \
         "$script did not mount the named project's venv"
