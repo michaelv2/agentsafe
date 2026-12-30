@@ -52,22 +52,51 @@ if [[ -L "$PROJECTS_DIR/$PROJECT" ]]; then
     exit 1
 fi
 
-# Mount lines managed for this project.
-RW_MOUNT_LINE="      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}"
-RO_MOUNT_LINE="      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}:ro"
-GIT_MOUNT_LINE="      - ~/projects/${PROJECT}/.git:/workspace/projects/${PROJECT}/.git:ro"
-VENV_MOUNT_LINE="      - ./data/venvs/${PROJECT}:/home/claude/venvs/${PROJECT}"
+# Emit a YAML double-quoted scalar so spaces/hashes in project or secret-file
+# names cannot be mistaken for comments. Control characters are rejected before
+# this is called; quotes and backslashes are escaped.
+yaml_quote() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    printf '"%s"' "$value"
+}
+
+volume_line() {
+    printf '      - %s' "$(yaml_quote "$1")"
+}
+
+# Mount lines managed for this project. Generated lines are quoted; the
+# unquoted forms are accepted when reading older Compose files.
+rw_mount_line() {
+    volume_line "~/projects/${1}:/workspace/projects/${1}"
+}
+
+ro_mount_line() {
+    volume_line "~/projects/${1}:/workspace/projects/${1}:ro"
+}
+
+git_mount_line() {
+    volume_line "~/projects/${1}/.git:/workspace/projects/${1}/.git:ro"
+}
+
+venv_mount_line() {
+    volume_line "./data/venvs/${1}:/home/claude/venvs/${1}"
+}
 
 is_rw() {
-    grep -qxF "$RW_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
+    grep -qxF "$(rw_mount_line "$PROJECT")" "$COMPOSE_FILE" 2>/dev/null \
+        || grep -qxF "      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}" "$COMPOSE_FILE" 2>/dev/null
 }
 
 is_ro() {
-    grep -qxF "$RO_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
+    grep -qxF "$(ro_mount_line "$PROJECT")" "$COMPOSE_FILE" 2>/dev/null \
+        || grep -qxF "      - ~/projects/${PROJECT}:/workspace/projects/${PROJECT}:ro" "$COMPOSE_FILE" 2>/dev/null
 }
 
 has_git_protection() {
-    grep -qxF "$GIT_MOUNT_LINE" "$COMPOSE_FILE" 2>/dev/null
+    grep -qxF "$(git_mount_line "$PROJECT")" "$COMPOSE_FILE" 2>/dev/null \
+        || grep -qxF "      - ~/projects/${PROJECT}/.git:/workspace/projects/${PROJECT}/.git:ro" "$COMPOSE_FILE" 2>/dev/null
 }
 
 remove_project_block() {
@@ -146,20 +175,20 @@ write_project_block() {
             printf 'Error: control character in path: %q\n' "$rel" >&2
             exit 1
         fi
-        masks+=("      - /dev/null:/workspace/projects/${project}/${rel}:ro")
+        masks+=("$(volume_line "/dev/null:/workspace/projects/${project}/${rel}:ro")")
     done < <(find_secret_paths "$PROJECTS_DIR/$project")
 
     {
         printf '      # agentsafe:project %s begin\n' "$project"
         if [[ "$mode" == "rw" ]]; then
-            printf '%s\n' "$RW_MOUNT_LINE"
+            rw_mount_line "$project"; printf '\n'
             if [[ -d "$PROJECTS_DIR/$project/.git" ]]; then
-                printf '%s\n' "$GIT_MOUNT_LINE"
+                git_mount_line "$project"; printf '\n'
             fi
             mkdir -p "${REPO_DIR}/data/venvs/${project}"
-            printf '%s\n' "$VENV_MOUNT_LINE"
+            venv_mount_line "$project"; printf '\n'
         else
-            printf '%s\n' "$RO_MOUNT_LINE"
+            ro_mount_line "$project"; printf '\n'
         fi
         if [[ ${#masks[@]} -gt 0 ]]; then
             printf '%s\n' "${masks[@]}"

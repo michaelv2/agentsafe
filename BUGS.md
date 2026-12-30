@@ -216,7 +216,10 @@ newline closed the volume entry and injected service-level keys such as
 
 **Fix:** validate both the project name and each mask path with
 `[[:cntrl:]]` before building the block, and fail closed with a non-zero exit
-without modifying Compose. The throwaway Vibe/OpenCode launchers pass the path
+without modifying Compose. Every generated mount and mask entry is also emitted
+as a YAML double-quoted scalar with quotes and backslashes escaped, so names
+containing ` #` or other plain-scalar comment markers cannot truncate the path
+or comment out the mask. The throwaway Vibe/OpenCode launchers pass the path
 as a single Docker CLI argument, where the daemon rejects it, so they do not
 have the same YAML-injection path.
 

@@ -36,8 +36,8 @@ services:
       # agent cannot plant metadata that runs commands when git is used on the host:
       # - ~/projects/my-project/.git:/workspace/projects/my-project/.git:ro
       # Hide project secret files (repeat for each mounted project):
-      # - /dev/null:/workspace/projects/my-project/.env:ro
-      # - /dev/null:/workspace/projects/my-project/.envrc:ro
+      # - "/dev/null:/workspace/projects/my-project/.env:ro"
+      # - "/dev/null:/workspace/projects/my-project/.envrc:ro"
 
       # Secret seeds live outside ~/projects so project mounts cannot expose them.
       # Prefer root:root 600 on the host so only the root entrypoint can read the

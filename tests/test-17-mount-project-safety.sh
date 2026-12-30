@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # mount-project.sh must mask secret files, reject unsafe symlinks for rw and ro
-# mounts, and reject control characters in project names and mask paths.
+# mounts, reject control characters in project names and mask paths, and
+# YAML-quote generated paths so space-hash names are not read as comments.
 source "$(dirname "$0")/lib.sh"
 
 repo="$TEST_TMP/repo"
@@ -127,3 +128,27 @@ for action in rw ro; do
         fail "mount-project.sh modified compose for mask path containing a control character (${action})"
     fi
 done
+
+# Secret filenames with " #" (space + hash) must be YAML-quoted so they are not
+# truncated as comments; quotes and backslashes in names must be escaped.
+mkdir -p "$home/projects/hash-secret"
+printf 'dummy\n' > "$home/projects/hash-secret/x #.pem"
+printf 'dummy\n' > "$home/projects/hash-secret/y\"z.pem"
+printf 'dummy\n' > "$home/projects/hash-secret/back\\slash.pem"
+(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh hash-secret rw >/dev/null 2>&1)
+compose="$(cat "$repo/docker-compose.yml")"
+assert_contains "$compose" '      - "/dev/null:/workspace/projects/hash-secret/x #.pem:ro"' \
+    "mount-project.sh did not YAML-quote a mask path containing space-hash"
+assert_contains "$compose" '      - "/dev/null:/workspace/projects/hash-secret/y\"z.pem:ro"' \
+    "mount-project.sh did not escape double quotes in a mask path"
+assert_contains "$compose" '      - "/dev/null:/workspace/projects/hash-secret/back\\slash.pem:ro"' \
+    "mount-project.sh did not escape backslashes in a mask path"
+
+# Project names with " #" must be quoted too, otherwise the mount itself is
+# comment-truncated to a different path.
+hash_project='hash #project'
+mkdir -p "$home/projects/$hash_project"
+(cd "$repo" && HOME="$home" PATH="$bin:$PATH" bash scripts/mount-project.sh "$hash_project" ro >/dev/null 2>&1)
+compose="$(cat "$repo/docker-compose.yml")"
+assert_contains "$compose" "      - \"~/projects/${hash_project}:/workspace/projects/${hash_project}:ro\"" \
+    "mount-project.sh did not YAML-quote a project mount containing space-hash"
