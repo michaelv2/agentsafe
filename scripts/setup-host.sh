@@ -117,6 +117,21 @@ EOF
         echo "[OK] .env already exists"
     fi
 
+    # Host-only keys injected into opencode-safe sessions (loaded after gosu)
+    if [ ! -f "${SECRETS_DIR}/opencode.env" ]; then
+        cat > "${SECRETS_DIR}/opencode.env" <<'EOF'
+# Host-only API keys for opencode-safe throwaway sessions.
+# Format: KEY=value (no quotes, no spaces). Only allowlisted keys in
+# scripts/opencode.sh are accepted. Keep mode 600 and never commit this file.
+# FIREWORKS_API_KEY=
+EOF
+        chmod 600 "${SECRETS_DIR}/opencode.env"
+        echo "[TODO] ${SECRETS_DIR}/opencode.env created (placeholder)"
+        echo "       Add your opencode-safe-only API keys there"
+    else
+        echo "[OK] opencode.env already exists"
+    fi
+
     # Codex defaults placeholder
     if [ ! -f "${CONFIG_DIR}/codex-config.toml" ]; then
         cat > "${CONFIG_DIR}/codex-config.toml" <<'EOF'

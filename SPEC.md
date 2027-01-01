@@ -107,6 +107,12 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 - Loaded via `env_file` in docker-compose.yml
 - Added to `.aiexclude` to prevent Claude from reading the file
 - Visible via `docker inspect` (acceptable for a local sandbox)
+- OpenCode throwaway sessions also read `~/.config/agentsafe/opencode.env` (mode 600,
+  regular file). `scripts/opencode.sh` copies only allowlisted keys (currently
+  `FIREWORKS_API_KEY`) into its private `/run/agentsafe-env` mount; global values
+  override project `.envrc` values and the source file is never mounted. As with
+  any value in the agent's environment, the sandbox process can read it; use a
+  dedicated, spend-capped key.
 
 ### 8. Security Hardening
 

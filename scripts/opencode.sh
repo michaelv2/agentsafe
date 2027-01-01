@@ -44,6 +44,9 @@ source "$SCRIPT_DIR/secret-hiding.sh"
 cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
+SECRETS_DIR="${AGENTSAFE_SECRETS_DIR:-$HOME/.config/agentsafe}"
+GLOBAL_OPENCODE_ENV="$SECRETS_DIR/opencode.env"
+GLOBAL_ENV_ALLOWED=(FIREWORKS_API_KEY)
 
 # Pull out launcher options wherever they appear, leaving OpenCode args in order.
 RAW=("$@")
@@ -209,6 +212,60 @@ cleanup_files() {
     fi
 }
 trap cleanup_files EXIT
+
+is_allowed_global_env_key() {
+    local key="$1" allowed
+    for allowed in "${GLOBAL_ENV_ALLOWED[@]}"; do
+        [[ "$key" == "$allowed" ]] && return 0
+    done
+    return 1
+}
+
+# Load host-only keys for every opencode-safe session. The source file stays on
+# the host; only approved values are copied into the private env map mounted at
+# /run/agentsafe-env and loaded after gosu. Values are never printed.
+append_global_opencode_env() {
+    local file="$GLOBAL_OPENCODE_ENV" line key value mode n=0 loaded=0
+    [[ -e "$file" || -L "$file" ]] || return 0
+    if [[ -L "$file" || ! -f "$file" ]]; then
+        echo "Error: $file must be a regular file, not a symlink or directory" >&2
+        exit 1
+    fi
+    mode="$(stat -c '%a' -- "$file")"
+    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( (8#$mode & 8#077) != 0 )); then
+        echo "Error: $file is accessible by group or others; run chmod 600 $file" >&2
+        exit 1
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*# ]] && continue
+        if [[ ! "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]+)$ ]]; then
+            echo "Error: $file:$n: expected KEY=value with no spaces or quotes" >&2
+            exit 1
+        fi
+        key="${BASH_REMATCH[2]}"
+        value="${BASH_REMATCH[3]}"
+        if ! is_allowed_global_env_key "$key"; then
+            echo "Error: $file:$n: $key is not allowlisted in scripts/opencode.sh" >&2
+            exit 1
+        fi
+        if [[ "$value" == *[\"\']* || "$value" == *[[:cntrl:]]* ]]; then
+            echo "Error: $file:$n: $key value contains quotes or control characters" >&2
+            exit 1
+        fi
+        if [[ -z "$ENV_FILE" ]]; then
+            ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
+            chmod 600 "$ENV_FILE"
+        fi
+        printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+        loaded=$((loaded + 1))
+    done < "$file"
+    if (( loaded > 0 )); then
+        echo "[opencode.sh] loaded ${loaded} variable(s) from host opencode.env" >&2
+    fi
+}
+
 python3 - "$CONFIG_SRC" "$CONFIG_TMP" "$HOME/.config/opencode" <<'PYEOF'
 import json, os, re, sys
 
@@ -384,6 +441,9 @@ for p in "${PROJECTS[@]}"; do
     other=$(grep -cvE '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f" || true)
     echo "[opencode.sh] env vars from $p/.envrc$([[ $other -gt 0 ]] && echo " (ignored $other host-only line(s))")" >&2
 done
+
+# Global host keys load after project .envrc values, so they win on collision.
+append_global_opencode_env
 if [[ -n "$ENV_FILE" ]]; then
     MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
 fi
