@@ -1,0 +1,18 @@
+# AgentSafe host-side access map template.
+# Copy to ~/.config/agentsafe/project-keys.yaml and chmod 600.
+# Secrets live in ~/.config/agentsafe/secrets.env; this file only grants
+# selected secret names to tools/profiles/projects.
+#
+# Each grant entry:
+#   - secret: SECRET_NAME_IN_SECRETS_ENV
+#     env: ENV_VAR_NAME          # optional; defaults to the secret name
+version: 1
+
+tools:
+  opencode:
+    profiles:
+      local: []
+      hosted: []
+  vibe: []
+
+projects: {}
