@@ -54,10 +54,59 @@ PASS=()
 PROFILE=""
 CONFIG_PATH=""
 SHELL_MODE=0
+declare -a EXTRA_ENV_FILES=() EXTRA_RO_MOUNTS=() EXTRA_SKILL_DIRS=() EXTRA_INSTRUCTIONS=()
 i=0
 while [[ "$i" -lt "${#RAW[@]}" ]]; do
     arg="${RAW[$i]}"
     case "${arg}" in
+        --skill-dir)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --skill-dir requires a path" >&2
+                exit 1
+            fi
+            EXTRA_SKILL_DIRS+=("${RAW[$((i + 1))]}")
+            i=$((i + 2))
+            ;;
+        --skill-dir=*)
+            EXTRA_SKILL_DIRS+=("${arg#*=}")
+            i=$((i + 1))
+            ;;
+        --append-instructions)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --append-instructions requires a path" >&2
+                exit 1
+            fi
+            EXTRA_INSTRUCTIONS+=("${RAW[$((i + 1))]}")
+            i=$((i + 2))
+            ;;
+        --append-instructions=*)
+            EXTRA_INSTRUCTIONS+=("${arg#*=}")
+            i=$((i + 1))
+            ;;
+        --mount-ro)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --mount-ro requires HOST:CONTAINER" >&2
+                exit 1
+            fi
+            EXTRA_RO_MOUNTS+=("${RAW[$((i + 1))]}")
+            i=$((i + 2))
+            ;;
+        --mount-ro=*)
+            EXTRA_RO_MOUNTS+=("${arg#*=}")
+            i=$((i + 1))
+            ;;
+        --env-file)
+            if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
+                echo "Error: --env-file requires a path" >&2
+                exit 1
+            fi
+            EXTRA_ENV_FILES+=("${RAW[$((i + 1))]}")
+            i=$((i + 2))
+            ;;
+        --env-file=*)
+            EXTRA_ENV_FILES+=("${arg#*=}")
+            i=$((i + 1))
+            ;;
         --profile)
             if [[ $((i + 1)) -ge ${#RAW[@]} ]]; then
                 echo "Error: --profile requires a name" >&2
@@ -93,6 +142,43 @@ while [[ "$i" -lt "${#RAW[@]}" ]]; do
     esac
 done
 set -- "${PASS[@]}"
+
+declare -a VALIDATED_RO_MOUNTS=()
+for spec in "${EXTRA_RO_MOUNTS[@]}"; do
+    [[ "$spec" == *:* ]] || { echo "Error: --mount-ro expects HOST:CONTAINER: $spec" >&2; exit 1; }
+    host_path="${spec%:*}"
+    container_path="${spec##*:}"
+    [[ -n "$host_path" && "$container_path" == /* ]] \
+        || { echo "Error: --mount-ro expects HOST:CONTAINER with an absolute container path: $spec" >&2; exit 1; }
+    [[ -e "$host_path" && ! -L "$host_path" ]] \
+        || { echo "Error: --mount-ro host path must exist and not be a symlink: $host_path" >&2; exit 1; }
+    host_path="$(realpath -e -- "$host_path")"
+    VALIDATED_RO_MOUNTS+=("$host_path:$container_path")
+done
+for f in "${EXTRA_ENV_FILES[@]}"; do
+    [[ -f "$f" && ! -L "$f" ]] \
+        || { echo "Error: --env-file must be a regular non-symlink file: $f" >&2; exit 1; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] \
+            || { echo "Error: invalid line in env file $f (expected KEY=VALUE)" >&2; exit 1; }
+    done < "$f"
+done
+declare -a VALIDATED_SKILL_DIRS=()
+for d in "${EXTRA_SKILL_DIRS[@]}"; do
+    name="$(basename -- "$d")"
+    [[ "$d" == */ || "$d" == "." || "$d" == ".." || ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+        && { echo "Error: invalid --skill-dir: $d" >&2; exit 1; }
+    [[ -d "$d" && ! -L "$d" && -f "$d/SKILL.md" && ! -L "$d/SKILL.md" ]] \
+        || { echo "Error: --skill-dir must be a non-symlink directory containing SKILL.md: $d" >&2; exit 1; }
+    VALIDATED_SKILL_DIRS+=("$(realpath -e -- "$d")")
+done
+declare -a VALIDATED_INSTRUCTIONS=()
+for f in "${EXTRA_INSTRUCTIONS[@]}"; do
+    [[ -f "$f" && ! -L "$f" ]] \
+        || { echo "Error: --append-instructions must be a regular non-symlink file: $f" >&2; exit 1; }
+    VALIDATED_INSTRUCTIONS+=("$(realpath -e -- "$f")")
+done
 
 declare -a PROJECTS=() PROJECTS_RW=() PROJECTS_RO=()
 PROJECT_MODE="rw"
@@ -311,6 +397,10 @@ fi
         printf '\n'
     fi
     cat opencode/AGENTS.container.md
+    for f in "${VALIDATED_INSTRUCTIONS[@]}"; do
+        printf '\n'
+        cat "$f"
+    done
 } > "$CONFIG_TMP/AGENTS.md"
 chmod 600 "$CONFIG_TMP/AGENTS.md"
 echo "[opencode.sh] generated sanitized OpenCode config from ${CONFIG_LABEL} (read-only)" >&2
@@ -348,6 +438,17 @@ for d in commands agents skills; do
         cp -RL -- "$HOME/.config/opencode/$d" "$CONFIG_TMP/$d"
         chmod -R u+rwX,go+rX,go-w "$CONFIG_TMP/$d"
     fi
+done
+for sd in "${VALIDATED_SKILL_DIRS[@]}"; do
+    name="$(basename -- "$sd")"
+    mkdir -p "$CONFIG_TMP/skills"
+    [[ ! -e "$CONFIG_TMP/skills/$name" ]] \
+        || { echo "Error: --skill-dir name conflicts with an existing skill: $name" >&2; exit 1; }
+    cp -RL -- "$sd" "$CONFIG_TMP/skills/$name"
+    chmod -R u+rwX,go+rX,go-w "$CONFIG_TMP/skills/$name"
+done
+for spec in "${VALIDATED_RO_MOUNTS[@]}"; do
+    MOUNTS+=(-v "$spec:ro")
 done
 
 # Paths listed in opencode/hide.txt show up empty, only inside the named projects.
@@ -423,6 +524,17 @@ done
 
 # Resolver-granted keys load after project .envrc values, so they win on collision.
 append_resolved_env opencode "${PROFILE:-}" "${PROJECTS[@]}"
+# Workflow-provided env files are appended last (already validated as KEY=VALUE lines).
+for f in "${EXTRA_ENV_FILES[@]}"; do
+    if [[ -z "$ENV_FILE" ]]; then
+        ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
+        chmod 600 "$ENV_FILE"
+    fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        printf '%s\n' "$line" >> "$ENV_FILE"
+    done < "$f"
+done
 if [[ -n "$ENV_FILE" ]]; then
     MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
 fi
