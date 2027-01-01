@@ -176,6 +176,7 @@ agentsafe/
 7. **Create workspace directory** on host
 8. **Optional main container:** `docker compose up -d`, then connect with `docker exec -it -u claude agentsafe bash`
 9. **Throwaway sessions:** run `scripts/vibe.sh` or `scripts/opencode.sh` with the projects to mount
+10. **Package scan jobs:** build the current image, then `scripts/package-scan.sh` runs one read-only scan job for `agentsafe-workflows` with Ollama-only egress (`AGENTSAFE_EGRESS=ollama`)
 
 ## References
 

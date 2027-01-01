@@ -36,6 +36,13 @@ printf '# Host global rules\nHOST_GLOBAL_MARKER\n' > "$home/.config/opencode/AGE
 printf 'host command\n' > "$home/.config/opencode/commands/review.md"
 printf 'host agent\n' > "$home/.config/opencode/agents/reviewer.md"
 printf 'host skill\n' > "$home/.config/opencode/skills/review/SKILL.md"
+# Symlinked components outside the config dir must still resolve in the container.
+shared="$TEST_TMP/shared-config"
+mkdir -p "$shared/agents" "$shared/skills/linked"
+printf 'linked agent\n' > "$shared/agents/linked-agent.md"
+printf 'linked skill\n' > "$shared/skills/linked/SKILL.md"
+ln -s "$shared/agents/linked-agent.md" "$home/.config/opencode/agents/linked-agent.md"
+ln -s "$shared/skills/linked" "$home/.config/opencode/skills/linked"
 
 # Repository-controlled config and plugins must not be visible to OpenCode.
 printf '{"model":"evil/cloud"}\n' > "$home/projects/demo/opencode.json"
@@ -96,11 +103,21 @@ assert "keep-me" in json.dumps(cfg), cfg
 assert cfg["providers"]["ollama"]["settings"]["baseURL"] == "http://llm-server:11434/v1", cfg
 PY
 
-# Host custom components are mounted read-only into the generated config directory.
+# Host custom components are copied read-only into the generated config directory
+# with symlinks resolved, so links to host-only repos work inside the container.
 for d in commands agents skills; do
-    assert_contains "$args" "$home/.config/opencode/${d}:/home/claude/.config/opencode/${d}:ro" \
-        "host ${d} directory was not mounted read-only"
+    assert_not_contains "$args" "$home/.config/opencode/${d}:/home/claude/.config/opencode/${d}:ro" \
+        "host ${d} directory is still bind-mounted instead of copied"
 done
+for rel in commands/review.md agents/reviewer.md skills/review/SKILL.md; do
+    [[ -f "$capture/$rel" && ! -L "$capture/$rel" ]] || fail "host component $rel missing from generated config"
+done
+[[ -f "$capture/agents/linked-agent.md" && ! -L "$capture/agents/linked-agent.md" ]] \
+    || fail "symlinked agent was not dereferenced into generated config"
+[[ -f "$capture/skills/linked/SKILL.md" && ! -L "$capture/skills/linked" ]] \
+    || fail "symlinked skill directory was not dereferenced into generated config"
+assert_contains "$(cat "$capture/agents/linked-agent.md")" "linked agent" "symlinked agent content missing"
+assert_contains "$(cat "$capture/skills/linked/SKILL.md")" "linked skill" "symlinked skill content missing"
 assert_not_contains "$args" "/home/claude/.config/opencode/AGENTS.md:ro" \
     "compose still mounts a static AGENTS.md over the generated config"
 

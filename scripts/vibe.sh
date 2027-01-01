@@ -233,15 +233,19 @@ echo "[vibe.sh] rw: ${rw_display}; ro: ${ro_display}; other projects not mounted
 # entrypoint's environment. Other lines (source, dotenv, layout, PATH_add) are ignored.
 ENV_FILE=""
 RESOLVER_ENV=""
-cleanup_env_file() {
+COMPONENTS_TMP=""
+cleanup_files() {
     if [[ -n "$ENV_FILE" ]]; then
         rm -f -- "$ENV_FILE"
     fi
     if [[ -n "$RESOLVER_ENV" ]]; then
         rm -f -- "$RESOLVER_ENV"
     fi
+    if [[ -n "$COMPONENTS_TMP" ]]; then
+        rm -rf -- "$COMPONENTS_TMP"
+    fi
 }
-trap cleanup_env_file EXIT
+trap cleanup_files EXIT
 for p in "${PROJECTS[@]}"; do
     f="$ROOT/$p/.envrc"
     [[ -f "$f" ]] || continue
@@ -288,6 +292,18 @@ append_resolved_env vibe "" "${PROJECTS[@]}"
 if [[ -n "$ENV_FILE" ]]; then
     MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
 fi
+
+# Host custom agents and skills stay read-only. Copy them with symlinks resolved
+# so links into host-only repos work inside the container.
+COMPONENTS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-vibe-components.XXXXXX")"
+chmod 700 "$COMPONENTS_TMP"
+for d in agents skills; do
+    if [[ -d "$HOME/.vibe/$d" ]]; then
+        cp -RL -- "$HOME/.vibe/$d" "$COMPONENTS_TMP/$d"
+        chmod -R u+rwX,go+rX,go-w "$COMPONENTS_TMP/$d"
+        MOUNTS+=(-v "$COMPONENTS_TMP/$d:/home/claude/.vibe/$d:ro")
+    fi
+done
 
 # Vibe needs a Mistral key from the resolver or the legacy state .env.
 if [[ "${CMD[0]}" == vibe && " $* " != *" --setup "* ]]; then

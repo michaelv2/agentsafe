@@ -34,7 +34,8 @@
 # Secret fields/auth headers are stripped, container overrides disable updates and sharing,
 # `~/projects` paths are rewritten, and AGENTS.md combines the host global file with
 # opencode/AGENTS.container.md. The generated directory is mounted read-only; edit the host config.
-# Host commands/, agents/, and skills/ directories are mounted read-only into it.
+# Host commands/, agents/, and skills/ are copied into it with symlinks resolved,
+# so links to host-only repos (such as claude-config) work inside the sandbox.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -340,11 +341,12 @@ for p in "${PROJECTS_RO[@]}"; do
     MOUNTS+=(-v "$PWD/data/venvs/$p:/home/claude/venvs/$p")
 done
 
-# Host custom components stay read-only, mounted into the generated config dir.
+# Host custom components stay read-only in the generated config dir. Copy them
+# with symlinks resolved so links into host-only repos work inside the container.
 for d in commands agents skills; do
     if [[ -d "$HOME/.config/opencode/$d" ]]; then
-        mkdir -p "$CONFIG_TMP/$d"
-        MOUNTS+=(-v "$HOME/.config/opencode/$d:/home/claude/.config/opencode/$d:ro")
+        cp -RL -- "$HOME/.config/opencode/$d" "$CONFIG_TMP/$d"
+        chmod -R u+rwX,go+rX,go-w "$CONFIG_TMP/$d"
     fi
 done
 

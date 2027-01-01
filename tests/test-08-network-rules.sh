@@ -53,6 +53,40 @@ if IPTABLES_BIN="/nonexistent/iptables" apply_network_rules >/dev/null 2>&1; the
     fail "apply_network_rules succeeded without iptables"
 fi
 
+# Restricted egress modes: offline = loopback only, ollama = loopback + exact Ollama hosts.
+unset OLLAMA_HOST
+: > "$log"
+AGENTSAFE_EGRESS=offline OLLAMA_HOSTS="" apply_network_rules
+rules="$(cat "$log")"
+assert_contains "$rules" "-P OUTPUT DROP" "offline mode did not set default DROP"
+assert_contains "$rules" "-A OUTPUT -o lo -j ACCEPT" "offline mode did not allow loopback"
+assert_not_contains "$rules" "-P OUTPUT ACCEPT" "offline mode allows outbound by default"
+assert_not_contains "$rules" "--dport 11434 -j ACCEPT" "offline mode allowed Ollama"
+
+: > "$log"
+AGENTSAFE_EGRESS=ollama OLLAMA_HOSTS="192.168.1.74" apply_network_rules
+rules="$(cat "$log")"
+assert_contains "$rules" "-P OUTPUT DROP" "ollama mode did not set default DROP"
+assert_contains "$rules" "-A OUTPUT -d 192.168.1.74 -p tcp --dport 11434 -j ACCEPT" \
+    "ollama mode missing exact Ollama allow rule"
+assert_not_contains "$rules" "-P OUTPUT ACCEPT" "ollama mode allows outbound by default"
+assert_not_contains "$rules" "0.0.0.0/8" "ollama mode still relies on LAN blocks instead of default DROP"
+
+: > "$log"
+AGENTSAFE_EGRESS=offline OLLAMA_HOSTS="192.168.1.74" apply_network_rules_ipv6
+v6rules="$(cat "$log")"
+assert_contains "$v6rules" "-P OUTPUT DROP" "offline IPv6 mode did not set default DROP"
+assert_not_contains "$v6rules" "ff00::/8" "offline IPv6 mode kept internet rules"
+
+unset OLLAMA_HOST
+: > "$log"
+if AGENTSAFE_EGRESS=bogus apply_network_rules >/dev/null 2>&1; then
+    fail "accepted invalid AGENTSAFE_EGRESS"
+fi
+if [[ -s "$log" ]]; then
+    fail "added iptables rules for invalid AGENTSAFE_EGRESS"
+fi
+
 # IPv6 defense-in-depth ranges.
 : > "$log"
 apply_network_rules_ipv6

@@ -133,9 +133,8 @@ services:
       # AGENTS.md, .env (a Vibe-only Mistral key), sessions
       - ./data/vibe:/home/claude/.vibe
       # Per-project container virtualenvs: vibe.sh mounts only the named project's venv dir
-      # Your custom Vibe agents and skills (e.g. coder, todo-scout), read-only: edit them on the host
-      - ~/.vibe/agents:/home/claude/.vibe/agents:ro
-      - ~/.vibe/skills:/home/claude/.vibe/skills:ro
+      # Custom Vibe agents and skills are copied from ~/.vibe/{agents,skills} by vibe.sh with
+      # symlinks resolved and mounted read-only over these paths.
     environment:
       # Settings that differ in the container, layered over the config.toml copy that vibe.sh
       # makes from the host's ~/.vibe/config.toml at every launch
@@ -150,6 +149,8 @@ services:
       - OLLAMA_HOSTS=   # e.g. 192.168.1.50
       - GIT_TERMINAL_PROMPT=0   # a push fails at once instead of waiting for a login
       - TERM=xterm-256color
+      # Pass the host terminal's color capability through so TUI themes match the host
+      - COLORTERM
       - GIT_AUTHOR_NAME=agentsafe-bot
       - GIT_AUTHOR_EMAIL=agentsafe-bot@users.noreply.github.com
       - GIT_COMMITTER_NAME=agentsafe-bot
@@ -195,7 +196,8 @@ services:
     volumes:
       # Config is generated fresh from the selected host profile by opencode.sh,
       # sanitized, and mounted read-only; OpenCode state below persists across sessions.
-      # Host commands/agents/skills are mounted read-only by opencode.sh.
+      # Host commands/agents/skills are copied into the generated config dir by opencode.sh
+      # with symlinks resolved, then mounted read-only.
       - ./data/opencode-data:/home/claude/.local/share/opencode
     environment:
       # Ignore repository-controlled OpenCode config/rules/components and host plugin
@@ -207,6 +209,8 @@ services:
       - OLLAMA_HOSTS=   # e.g. 192.168.1.50
       - GIT_TERMINAL_PROMPT=0   # a push fails at once instead of waiting for a login
       - TERM=xterm-256color
+      # Pass the host terminal's color capability through so TUI themes match the host
+      - COLORTERM
       - GIT_AUTHOR_NAME=agentsafe-bot
       - GIT_AUTHOR_EMAIL=agentsafe-bot@users.noreply.github.com
       - GIT_COMMITTER_NAME=agentsafe-bot
@@ -230,3 +234,44 @@ services:
       - no-new-privileges:true
     stdin_open: true
     tty: true
+
+  # --- Package scan jobs --------------------------------------------------------
+  # Ephemeral job container started only by scripts/package-scan.sh. The launcher
+  # mounts a clean read-only scan root and read-only workflow config overlay, and
+  # captures the report on the host. No project mounts, host secrets, credentials,
+  # Docker socket, GPU, or persistent state. Egress is limited to the configured
+  # Ollama endpoint (AGENTSAFE_EGRESS=ollama); public internet and other LAN hosts
+  # are blocked by entrypoint.sh.
+  package-scan:
+    profiles: ["package-scan"]
+    image: agentsafe:latest
+    hostname: agentsafe-scan
+    environment:
+      - AGENTSAFE_EGRESS=ollama
+      - OLLAMA_HOSTS=   # e.g. 192.168.1.50
+      - OPENCODE_DISABLE_PROJECT_CONFIG=1
+      - OPENCODE_DISABLE_CLAUDE_CODE=1
+      - OPENCODE_DISABLE_AUTOUPDATE=1
+      - GIT_TERMINAL_PROMPT=0
+      - TERM=xterm-256color
+      - GIT_AUTHOR_NAME=agentsafe-bot
+      - GIT_AUTHOR_EMAIL=agentsafe-bot@users.noreply.github.com
+      - GIT_COMMITTER_NAME=agentsafe-bot
+      - GIT_COMMITTER_EMAIL=agentsafe-bot@users.noreply.github.com
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - NET_ADMIN      # iptables egress rules
+      - NET_RAW        # iptables
+      - KILL
+    extra_hosts:
+      - "llm-server=192.168.1.74"   # Ollama endpoint; containers don't see the host's DNS names
+    security_opt:
+      - no-new-privileges:true
+    stdin_open: true
+    tty: false

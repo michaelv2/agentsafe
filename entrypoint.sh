@@ -124,12 +124,12 @@ main() {
     local cred_live="${CLAUDE_HOME}/.claude/.credentials.json"
 
     if [ -L "${cred_seed}" ]; then
-        echo "[agentsafe] WARNING: refusing symlink credentials seed ${cred_seed}"
+        echo "[agentsafe] WARNING: refusing symlink credentials seed ${cred_seed}" >&2
     elif [ -f "${cred_seed}" ]; then
         seed_secret_file "${cred_seed}" "${cred_live}"
-        echo "[agentsafe] OAuth credentials seeded (writable copy for token refresh)"
+        echo "[agentsafe] OAuth credentials seeded (writable copy for token refresh)" >&2
     else
-        echo "[agentsafe] WARNING: No credentials seed found at ${cred_seed}"
+        echo "[agentsafe] WARNING: No credentials seed found at ${cred_seed}" >&2
     fi
 
     # =========================================================================
@@ -145,12 +145,12 @@ main() {
     local git_cred_live="${CLAUDE_HOME}/.git-credentials"
 
     if [ -L "${git_cred_seed}" ]; then
-        echo "[agentsafe] WARNING: refusing symlink git credentials seed ${git_cred_seed}"
+        echo "[agentsafe] WARNING: refusing symlink git credentials seed ${git_cred_seed}" >&2
     elif [ -f "${git_cred_seed}" ]; then
         seed_secret_file "${git_cred_seed}" "${git_cred_live}"
-        echo "[agentsafe] Git credentials seeded (writable copy for credential-store)"
+        echo "[agentsafe] Git credentials seeded (writable copy for credential-store)" >&2
     else
-        echo "[agentsafe] WARNING: No git credentials seed found at ${git_cred_seed}"
+        echo "[agentsafe] WARNING: No git credentials seed found at ${git_cred_seed}" >&2
     fi
 
     # =========================================================================
@@ -165,26 +165,26 @@ main() {
     /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/git config --global url."https://github.com/".insteadOf "git@github.com:"
 
     # =========================================================================
-    # 6. Network egress rules — block LAN, allow internet + Ollama
+    # 6. Network egress rules — AGENTSAFE_EGRESS=default|offline|ollama
     # =========================================================================
     if [ ! -x "${IPTABLES_BIN}" ]; then
         echo "[agentsafe] ERROR: iptables not available at ${IPTABLES_BIN}" >&2
         exit 1
     fi
     apply_network_rules
-    echo "[agentsafe] IPv4 network egress rules applied"
+    echo "[agentsafe] IPv4 network egress rules applied" >&2
 
     if [ ! -x "${IP6TABLES_BIN}" ]; then
         echo "[agentsafe] ERROR: ip6tables not available at ${IP6TABLES_BIN}" >&2
         exit 1
     fi
     apply_network_rules_ipv6
-    echo "[agentsafe] IPv6 network egress rules applied"
+    echo "[agentsafe] IPv6 network egress rules applied" >&2
 
     # =========================================================================
     # 7. Drop to non-root user and exec CMD
     # =========================================================================
-    echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'"
+    echo "[agentsafe] Ready — dropping to user '${CLAUDE_USER}'" >&2
     exec /usr/sbin/gosu ${CLAUDE_USER} /usr/bin/env PATH="${CLAUDE_HOME}/.venv/bin:/usr/local/cuda/bin:${SAFE_PATH}" /usr/local/bin/agentsafe-run "$@"
 }
 
@@ -224,12 +224,24 @@ parse_ollama_hosts() {
     return 0
 }
 
+egress_mode() {
+    local mode="${AGENTSAFE_EGRESS:-default}"
+    case "${mode}" in
+        default|offline|ollama) printf '%s\n' "${mode}" ;;
+        *) return 1 ;;
+    esac
+}
+
 apply_network_rules() {
-    local list="${OLLAMA_HOSTS:-${OLLAMA_HOST}}"
-    local entry ip port net
+    local list="${OLLAMA_HOSTS:-${OLLAMA_HOST:-}}"
+    local entry ip port net mode
 
     if [ ! -x "${IPTABLES_BIN}" ]; then
         echo "[agentsafe] ERROR: iptables not available at ${IPTABLES_BIN}" >&2
+        return 1
+    fi
+    if ! mode="$(egress_mode)"; then
+        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected default, offline, or ollama)" >&2
         return 1
     fi
     if ! parse_ollama_hosts "${list}"; then
@@ -240,8 +252,13 @@ apply_network_rules() {
     # Flush any existing OUTPUT rules
     "${IPTABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
-    # Default: allow outbound (we selectively block LAN ranges below)
-    "${IPTABLES_BIN}" -P OUTPUT ACCEPT
+    if [ "${mode}" = "default" ]; then
+        # Default: allow outbound (we selectively block LAN ranges below)
+        "${IPTABLES_BIN}" -P OUTPUT ACCEPT
+    else
+        # offline and ollama: deny everything not explicitly allowed below
+        "${IPTABLES_BIN}" -P OUTPUT DROP
+    fi
 
     # Allow loopback
     "${IPTABLES_BIN}" -A OUTPUT -o lo -j ACCEPT
@@ -249,46 +266,62 @@ apply_network_rules() {
     # Allow established/related connections
     "${IPTABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 
-    # Allow only validated exact Ollama host/port pairs. These sit before the
-    # private-range DROP rules so explicitly configured Ollama hosts work.
-    for entry in "${VALID_OLLAMA_ENTRIES[@]}"; do
-        ip="${entry%:*}"
-        port="${entry##*:}"
-        "${IPTABLES_BIN}" -A OUTPUT -d "${ip}" -p tcp --dport "${port}" -j ACCEPT
-    done
-    if [ -n "${list}" ]; then
-        export OLLAMA_HOST="http://${VALID_OLLAMA_FIRST}"
+    if [ "${mode}" = "default" ] || [ "${mode}" = "ollama" ]; then
+        # Allow only validated exact Ollama host/port pairs.
+        for entry in "${VALID_OLLAMA_ENTRIES[@]}"; do
+            ip="${entry%:*}"
+            port="${entry##*:}"
+            "${IPTABLES_BIN}" -A OUTPUT -d "${ip}" -p tcp --dport "${port}" -j ACCEPT
+        done
+        if [ -n "${list}" ]; then
+            export OLLAMA_HOST="http://${VALID_OLLAMA_FIRST}"
+        fi
     fi
 
-    # Block RFC 1918, CGNAT/Tailscale, link-local, multicast, broadcast, and
-    # reserved/unspecified ranges.
+    if [ "${mode}" = "offline" ] || [ "${mode}" = "ollama" ]; then
+        return 0
+    fi
+
+    # default: block RFC 1918, CGNAT/Tailscale, link-local, multicast, broadcast,
+    # and reserved/unspecified ranges; public internet stays allowed.
     for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 \
                100.64.0.0/10 169.254.0.0/16 0.0.0.0/8 \
                224.0.0.0/4 240.0.0.0/4 255.255.255.255/32; do
         "${IPTABLES_BIN}" -A OUTPUT -d "${net}" -j DROP
     done
-
-    # Everything else (public internet) is allowed — required for:
-    # Claude API, web research, pip, GitHub HTTPS
 }
 
 apply_network_rules_ipv6() {
+    local mode
+
     if [ ! -x "${IP6TABLES_BIN}" ]; then
         echo "[agentsafe] ERROR: ip6tables not available at ${IP6TABLES_BIN}" >&2
+        return 1
+    fi
+    if ! mode="$(egress_mode)"; then
+        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected default, offline, or ollama)" >&2
         return 1
     fi
 
     # Flush any existing OUTPUT rules
     "${IP6TABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
-    # Default: allow outbound
-    "${IP6TABLES_BIN}" -P OUTPUT ACCEPT
+    if [ "${mode}" = "default" ]; then
+        # Default: allow outbound
+        "${IP6TABLES_BIN}" -P OUTPUT ACCEPT
+    else
+        "${IP6TABLES_BIN}" -P OUTPUT DROP
+    fi
 
     # Allow loopback
     "${IP6TABLES_BIN}" -A OUTPUT -o lo -j ACCEPT
 
     # Allow established/related connections
     "${IP6TABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+
+    if [ "${mode}" = "offline" ] || [ "${mode}" = "ollama" ]; then
+        return 0
+    fi
 
     for net in ::1/128 fe80::/10 fc00::/7 ::ffff:0:0/96 ff00::/8 64:ff9b::/96; do
         "${IP6TABLES_BIN}" -A OUTPUT -d "${net}" -j DROP
