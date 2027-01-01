@@ -45,8 +45,7 @@ cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
 SECRETS_DIR="${AGENTSAFE_SECRETS_DIR:-$HOME/.config/agentsafe}"
-GLOBAL_OPENCODE_ENV="$SECRETS_DIR/opencode.env"
-GLOBAL_ENV_ALLOWED=(FIREWORKS_API_KEY)
+PROJECT_KEYS_FILE="$SECRETS_DIR/project-keys.yaml"
 
 # Pull out launcher options wherever they appear, leaving OpenCode args in order.
 RAW=("$@")
@@ -203,9 +202,13 @@ mkdir -p -m 700 data/opencode-data
 CONFIG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-opencode-config.XXXXXX")"
 chmod 700 "$CONFIG_TMP"
 ENV_FILE=""
+RESOLVER_ENV=""
 cleanup_files() {
     if [[ -n "$ENV_FILE" ]]; then
         rm -f -- "$ENV_FILE"
+    fi
+    if [[ -n "$RESOLVER_ENV" ]]; then
+        rm -f -- "$RESOLVER_ENV"
     fi
     if [[ -n "$CONFIG_TMP" ]]; then
         rm -rf -- "$CONFIG_TMP"
@@ -213,56 +216,30 @@ cleanup_files() {
 }
 trap cleanup_files EXIT
 
-is_allowed_global_env_key() {
-    local key="$1" allowed
-    for allowed in "${GLOBAL_ENV_ALLOWED[@]}"; do
-        [[ "$key" == "$allowed" ]] && return 0
+# Resolve host-only keys through the access map; append after project .envrc
+# values so granted keys win on collision. A missing access map means no host
+# grants (legacy projects still work); a present but invalid map fails closed.
+append_resolved_env() {
+    local tool="$1" profile="$2"
+    shift 2
+    [[ -e "$PROJECT_KEYS_FILE" || -L "$PROJECT_KEYS_FILE" ]] || return 0
+    RESOLVER_ENV="$(mktemp "${TMPDIR:-/tmp}/agentsafe-resolved-env.XXXXXX")"
+    chmod 600 "$RESOLVER_ENV"
+    local -a resolver_args=(render --tool "$tool" --out "$RESOLVER_ENV")
+    if [[ -n "$profile" ]]; then
+        resolver_args+=(--profile "$profile")
+    fi
+    local project
+    for project in "$@"; do
+        resolver_args+=(--project "$project")
     done
-    return 1
-}
-
-# Load host-only keys for every opencode-safe session. The source file stays on
-# the host; only approved values are copied into the private env map mounted at
-# /run/agentsafe-env and loaded after gosu. Values are never printed.
-append_global_opencode_env() {
-    local file="$GLOBAL_OPENCODE_ENV" line key value mode n=0 loaded=0
-    [[ -e "$file" || -L "$file" ]] || return 0
-    if [[ -L "$file" || ! -f "$file" ]]; then
-        echo "Error: $file must be a regular file, not a symlink or directory" >&2
-        exit 1
-    fi
-    mode="$(stat -c '%a' -- "$file")"
-    if [[ ! "$mode" =~ ^[0-7]+$ ]] || (( (8#$mode & 8#077) != 0 )); then
-        echo "Error: $file is accessible by group or others; run chmod 600 $file" >&2
-        exit 1
-    fi
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        n=$((n + 1))
-        line="${line%$'\r'}"
-        [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*# ]] && continue
-        if [[ ! "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]+)$ ]]; then
-            echo "Error: $file:$n: expected KEY=value with no spaces or quotes" >&2
-            exit 1
-        fi
-        key="${BASH_REMATCH[2]}"
-        value="${BASH_REMATCH[3]}"
-        if ! is_allowed_global_env_key "$key"; then
-            echo "Error: $file:$n: $key is not allowlisted in scripts/opencode.sh" >&2
-            exit 1
-        fi
-        if [[ "$value" == *[\"\']* || "$value" == *[[:cntrl:]]* ]]; then
-            echo "Error: $file:$n: $key value contains quotes or control characters" >&2
-            exit 1
-        fi
+    "$SCRIPT_DIR/agentsafe-secret" "${resolver_args[@]}" >&2
+    if [[ -s "$RESOLVER_ENV" ]]; then
         if [[ -z "$ENV_FILE" ]]; then
             ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
             chmod 600 "$ENV_FILE"
         fi
-        printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
-        loaded=$((loaded + 1))
-    done < "$file"
-    if (( loaded > 0 )); then
-        echo "[opencode.sh] loaded ${loaded} variable(s) from host opencode.env" >&2
+        cat "$RESOLVER_ENV" >> "$ENV_FILE"
     fi
 }
 
@@ -442,8 +419,8 @@ for p in "${PROJECTS[@]}"; do
     echo "[opencode.sh] env vars from $p/.envrc$([[ $other -gt 0 ]] && echo " (ignored $other host-only line(s))")" >&2
 done
 
-# Global host keys load after project .envrc values, so they win on collision.
-append_global_opencode_env
+# Resolver-granted keys load after project .envrc values, so they win on collision.
+append_resolved_env opencode "${PROFILE:-}" "${PROJECTS[@]}"
 if [[ -n "$ENV_FILE" ]]; then
     MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
 fi

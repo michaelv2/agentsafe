@@ -117,19 +117,38 @@ EOF
         echo "[OK] .env already exists"
     fi
 
-    # Host-only keys injected into opencode-safe sessions (loaded after gosu)
-    if [ ! -f "${SECRETS_DIR}/opencode.env" ]; then
-        cat > "${SECRETS_DIR}/opencode.env" <<'EOF'
-# Host-only API keys for opencode-safe throwaway sessions.
-# Format: KEY=value (no quotes, no spaces). Only allowlisted keys in
-# scripts/opencode.sh are accepted. Keep mode 600 and never commit this file.
-# FIREWORKS_API_KEY=
+    # Host-only value store and access map for sandbox launchers
+    if [ ! -f "${SECRETS_DIR}/secrets.env" ]; then
+        cat > "${SECRETS_DIR}/secrets.env" <<'EOF'
+# Host-only API keys for AgentSafe sandbox sessions.
+# Format: KEY=value (no quotes, no spaces). Keep mode 600; never commit.
+# FIREWORKS_API_KEY_AGENTSAFE=
+# MISTRAL_API_KEY=
+# FRED_API_KEY=
 EOF
-        chmod 600 "${SECRETS_DIR}/opencode.env"
-        echo "[TODO] ${SECRETS_DIR}/opencode.env created (placeholder)"
-        echo "       Add your opencode-safe-only API keys there"
+        chmod 600 "${SECRETS_DIR}/secrets.env"
+        echo "[TODO] ${SECRETS_DIR}/secrets.env created (placeholder)"
+        echo "       Add sandbox API keys there, then grant them in project-keys.yaml"
     else
-        echo "[OK] opencode.env already exists"
+        echo "[OK] secrets.env already exists"
+    fi
+
+    if [ ! -f "${SECRETS_DIR}/project-keys.yaml" ]; then
+        cat > "${SECRETS_DIR}/project-keys.yaml" <<'EOF'
+version: 1
+tools:
+  opencode:
+    profiles:
+      local: []
+      hosted: []
+  vibe: []
+projects: {}
+EOF
+        chmod 600 "${SECRETS_DIR}/project-keys.yaml"
+        echo "[TODO] ${SECRETS_DIR}/project-keys.yaml created (placeholder)"
+        echo "       Grant only the keys each tool/profile/project needs"
+    else
+        echo "[OK] project-keys.yaml already exists"
     fi
 
     # Codex defaults placeholder

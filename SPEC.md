@@ -107,12 +107,16 @@ A dedicated GitHub account with a **fine-grained Personal Access Token (PAT)**:
 - Loaded via `env_file` in docker-compose.yml
 - Added to `.aiexclude` to prevent Claude from reading the file
 - Visible via `docker inspect` (acceptable for a local sandbox)
-- OpenCode throwaway sessions also read `~/.config/agentsafe/opencode.env` (mode 600,
-  regular file). `scripts/opencode.sh` copies only allowlisted keys (currently
-  `FIREWORKS_API_KEY`) into its private `/run/agentsafe-env` mount; global values
-  override project `.envrc` values and the source file is never mounted. As with
-  any value in the agent's environment, the sandbox process can read it; use a
-  dedicated, spend-capped key.
+- Throwaway Vibe/OpenCode sessions resolve host keys through
+  `scripts/agentsafe-secret` from `~/.config/agentsafe/secrets.env` (mode 600)
+  and `~/.config/agentsafe/project-keys.yaml` (mode 600). The access map grants
+  only selected secret names per tool/profile/project and maps them to the
+  environment variable names the tool expects. The resolver writes only those
+  values into the launchers' private `/run/agentsafe-env` mount, loaded after
+  privileges drop; resolver values override project `.envrc` values and the
+  source files are never mounted. As with any value in the agent's environment,
+  the sandbox process can read it; use dedicated, spend-capped keys. The old
+  `opencode.env` file is no longer read.
 
 ### 8. Security Hardening
 

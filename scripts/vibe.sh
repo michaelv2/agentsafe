@@ -47,6 +47,8 @@ source "$SCRIPT_DIR/secret-hiding.sh"
 cd "$SCRIPT_DIR/.."
 ROOT="$HOME/projects"
 WS=/workspace/projects
+SECRETS_DIR="${AGENTSAFE_SECRETS_DIR:-$HOME/.config/agentsafe}"
+PROJECT_KEYS_FILE="$SECRETS_DIR/project-keys.yaml"
 
 declare -a PROJECTS=() PROJECTS_RW=() PROJECTS_RO=()
 PROJECT_MODE="rw"
@@ -168,12 +170,6 @@ if [[ "$SHELL_MODE" == "1" ]]; then
     CMD=(bash)
 fi
 
-if [[ "${CMD[0]}" == vibe && ! -f data/vibe/.env && " $* " != *" --setup "* ]]; then
-    echo "No Mistral key for the container yet. Create a separate key for Vibe (with a spending"
-    echo "limit if your plan allows), then run:  $0 ${PROJECTS[0]} --setup"
-    exit 1
-fi
-
 # Only the named projects are mounted. For writable git repos the whole .git
 # directory stays read-only so host git cannot run agent-written metadata
 # (config, hooks, commondir, index, alternates); edit and commit from the host.
@@ -236,9 +232,13 @@ echo "[vibe.sh] rw: ${rw_display}; ro: ${ro_display}; other projects not mounted
 # loads it in agentsafe-run after gosu drops root, so it never enters the root
 # entrypoint's environment. Other lines (source, dotenv, layout, PATH_add) are ignored.
 ENV_FILE=""
+RESOLVER_ENV=""
 cleanup_env_file() {
     if [[ -n "$ENV_FILE" ]]; then
         rm -f -- "$ENV_FILE"
+    fi
+    if [[ -n "$RESOLVER_ENV" ]]; then
+        rm -f -- "$RESOLVER_ENV"
     fi
 }
 trap cleanup_env_file EXIT
@@ -257,8 +257,52 @@ for p in "${PROJECTS[@]}"; do
     other=$(grep -cvE '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$f" || true)
     echo "[vibe.sh] env vars from $p/.envrc$([[ $other -gt 0 ]] && echo " (ignored $other host-only line(s))")" >&2
 done
+
+# Resolve host-only keys through the access map; append after project .envrc
+# values so granted keys win on collision. A missing access map means no host
+# grants; a present but invalid map fails closed.
+append_resolved_env() {
+    local tool="$1" profile="$2"
+    shift 2
+    [[ -e "$PROJECT_KEYS_FILE" || -L "$PROJECT_KEYS_FILE" ]] || return 0
+    RESOLVER_ENV="$(mktemp "${TMPDIR:-/tmp}/agentsafe-resolved-env.XXXXXX")"
+    chmod 600 "$RESOLVER_ENV"
+    local -a resolver_args=(render --tool "$tool" --out "$RESOLVER_ENV")
+    if [[ -n "$profile" ]]; then
+        resolver_args+=(--profile "$profile")
+    fi
+    local project
+    for project in "$@"; do
+        resolver_args+=(--project "$project")
+    done
+    "$SCRIPT_DIR/agentsafe-secret" "${resolver_args[@]}" >&2
+    if [[ -s "$RESOLVER_ENV" ]]; then
+        if [[ -z "$ENV_FILE" ]]; then
+            ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/agentsafe-env.XXXXXX")"
+            chmod 600 "$ENV_FILE"
+        fi
+        cat "$RESOLVER_ENV" >> "$ENV_FILE"
+    fi
+}
+append_resolved_env vibe "" "${PROJECTS[@]}"
 if [[ -n "$ENV_FILE" ]]; then
     MOUNTS+=(-v "$ENV_FILE:/run/agentsafe-env:ro")
+fi
+
+# Vibe needs a Mistral key from the resolver or the legacy state .env.
+if [[ "${CMD[0]}" == vibe && " $* " != *" --setup "* ]]; then
+    has_vibe_key=0
+    if [[ -f data/vibe/.env ]]; then
+        has_vibe_key=1
+    fi
+    if [[ -n "$RESOLVER_ENV" && -s "$RESOLVER_ENV" ]] && grep -q '^MISTRAL_API_KEY=' "$RESOLVER_ENV"; then
+        has_vibe_key=1
+    fi
+    if [[ "$has_vibe_key" != 1 ]]; then
+        echo "No Mistral key for the container. Grant MISTRAL_API_KEY in $PROJECT_KEYS_FILE" >&2
+        echo "(from $SECRETS_DIR/secrets.env), or create a separate Vibe key and run:  $0 ${PROJECTS[0]} --setup" >&2
+        exit 1
+    fi
 fi
 
 docker compose --profile vibe run --rm "${MOUNTS[@]}" -w "$WS/${PROJECTS[0]}" \
