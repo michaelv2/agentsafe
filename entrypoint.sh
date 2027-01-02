@@ -225,11 +225,66 @@ parse_ollama_hosts() {
 }
 
 egress_mode() {
-    local mode="${AGENTSAFE_EGRESS:-default}"
-    case "${mode}" in
-        default|offline|ollama) printf '%s\n' "${mode}" ;;
+    # Comma-separated tokens from: default, offline, ollama, mistral.
+    local mode="${AGENTSAFE_EGRESS:-default}" token
+    MODE_LIST=""
+    local IFS=','
+    for token in ${mode}; do
+        token="${token//[[:space:]]/}"
+        case "${token}" in
+            default|offline|ollama|mistral) ;;
+            *) return 1 ;;
+        esac
+        MODE_LIST="${MODE_LIST}${MODE_LIST:+,}${token}"
+    done
+    printf '%s\n' "${MODE_LIST}"
+}
+
+egress_has() {
+    case ",${MODE_LIST}," in
+        *",$1,"*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# Validate a comma-separated list of plain IPv4 addresses into VALID_IPS.
+parse_ipv4_list() {
+    local list="$1" entry octet
+    local -a entries octets
+    VALID_IPS=()
+    [ -z "${list}" ] && return 0
+    IFS=',' read -ra entries <<< "${list}"
+    for entry in "${entries[@]}"; do
+        entry="${entry//[[:space:]]/}"
+        [ -n "${entry}" ] || return 1
+        if [[ ! "${entry}" =~ ^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+            return 1
+        fi
+        IFS='.' read -ra octets <<< "${entry}"
+        [ "${#octets[@]}" -eq 4 ] || return 1
+        for octet in "${octets[@]}"; do
+            (( 10#${octet} <= 255 )) || return 1
+        done
+        [ "${entry}" != "0.0.0.0" ] || return 1
+        VALID_IPS+=("${entry}")
+    done
+    return 0
+}
+
+# Validate a comma-separated list of IPv6 addresses (containing ':') into VALID_IP6S.
+parse_ipv6_list() {
+    local list="$1" entry
+    local -a entries
+    VALID_IP6S=()
+    [ -z "${list}" ] && return 0
+    IFS=',' read -ra entries <<< "${list}"
+    for entry in "${entries[@]}"; do
+        entry="${entry//[[:space:]]/}"
+        [ -n "${entry}" ] || return 1
+        [[ "${entry}" =~ ^[0-9a-fA-F:]+$ && "${entry}" == *:* ]] || return 1
+        VALID_IP6S+=("${entry}")
+    done
+    return 0
 }
 
 apply_network_rules() {
@@ -241,22 +296,26 @@ apply_network_rules() {
         return 1
     fi
     if ! mode="$(egress_mode)"; then
-        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected default, offline, or ollama)" >&2
+        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected comma-separated tokens: default, offline, ollama, mistral)" >&2
         return 1
     fi
     if ! parse_ollama_hosts "${list}"; then
         echo "[agentsafe] ERROR: invalid OLLAMA_HOSTS '${list}' (expected comma-separated IPv4 or IPv4:port)" >&2
         return 1
     fi
+    if ! parse_ipv4_list "${MISTRAL_API_IPS:-}"; then
+        echo "[agentsafe] ERROR: invalid MISTRAL_API_IPS '${MISTRAL_API_IPS:-}' (expected comma-separated IPv4)" >&2
+        return 1
+    fi
 
     # Flush any existing OUTPUT rules
     "${IPTABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
-    if [ "${mode}" = "default" ]; then
+    if egress_has default; then
         # Default: allow outbound (we selectively block LAN ranges below)
         "${IPTABLES_BIN}" -P OUTPUT ACCEPT
     else
-        # offline and ollama: deny everything not explicitly allowed below
+        # offline/ollama/mistral: deny everything not explicitly allowed below
         "${IPTABLES_BIN}" -P OUTPUT DROP
     fi
 
@@ -266,7 +325,7 @@ apply_network_rules() {
     # Allow established/related connections
     "${IPTABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 
-    if [ "${mode}" = "default" ] || [ "${mode}" = "ollama" ]; then
+    if egress_has default || egress_has ollama; then
         # Allow only validated exact Ollama host/port pairs.
         for entry in "${VALID_OLLAMA_ENTRIES[@]}"; do
             ip="${entry%:*}"
@@ -278,7 +337,14 @@ apply_network_rules() {
         fi
     fi
 
-    if [ "${mode}" = "offline" ] || [ "${mode}" = "ollama" ]; then
+    if egress_has mistral; then
+        # Allow only validated api.mistral.ai IPs on HTTPS.
+        for ip in "${VALID_IPS[@]}"; do
+            "${IPTABLES_BIN}" -A OUTPUT -d "${ip}" -p tcp --dport 443 -j ACCEPT
+        done
+    fi
+
+    if ! egress_has default; then
         return 0
     fi
 
@@ -299,14 +365,18 @@ apply_network_rules_ipv6() {
         return 1
     fi
     if ! mode="$(egress_mode)"; then
-        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected default, offline, or ollama)" >&2
+        echo "[agentsafe] ERROR: invalid AGENTSAFE_EGRESS '${AGENTSAFE_EGRESS}' (expected comma-separated tokens: default, offline, ollama, mistral)" >&2
+        return 1
+    fi
+    if ! parse_ipv6_list "${MISTRAL_API_IP6S:-}"; then
+        echo "[agentsafe] ERROR: invalid MISTRAL_API_IP6S" >&2
         return 1
     fi
 
     # Flush any existing OUTPUT rules
     "${IP6TABLES_BIN}" -F OUTPUT 2>/dev/null || true
 
-    if [ "${mode}" = "default" ]; then
+    if egress_has default; then
         # Default: allow outbound
         "${IP6TABLES_BIN}" -P OUTPUT ACCEPT
     else
@@ -319,7 +389,13 @@ apply_network_rules_ipv6() {
     # Allow established/related connections
     "${IP6TABLES_BIN}" -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
 
-    if [ "${mode}" = "offline" ] || [ "${mode}" = "ollama" ]; then
+    if egress_has mistral; then
+        for ip in "${VALID_IP6S[@]}"; do
+            "${IP6TABLES_BIN}" -A OUTPUT -d "${ip}" -p tcp --dport 443 -j ACCEPT
+        done
+    fi
+
+    if ! egress_has default; then
         return 0
     fi
 

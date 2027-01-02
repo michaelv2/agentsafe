@@ -240,8 +240,10 @@ services:
   # mounts a clean read-only scan root and read-only workflow config overlay, and
   # captures the report on the host. No project mounts, host secrets, credentials,
   # Docker socket, GPU, or persistent state. Egress is limited to the configured
-  # Ollama endpoint (AGENTSAFE_EGRESS=ollama); public internet and other LAN hosts
-  # are blocked by entrypoint.sh.
+  # Ollama endpoint (AGENTSAFE_EGRESS=ollama); package-scan.sh overrides this per
+  # run to ollama,mistral when MISTRAL_API_KEY is set, adding api.mistral.ai:443
+  # from host-resolved validated IPs. Public internet and other LAN hosts are
+  # blocked by entrypoint.sh.
   package-scan:
     profiles: ["package-scan"]
     image: agentsafe:latest

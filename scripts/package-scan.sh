@@ -10,8 +10,10 @@
 # The scan root is mounted read-only at /scan (the job working directory). The
 # overlay is mounted read-only at /home/claude/.config/opencode. No host
 # projects, secrets, credentials, Docker socket, GPU, or persistent state are
-# mounted. Egress is limited to the Ollama endpoint configured by the
-# package-scan compose service (AGENTSAFE_EGRESS=ollama).
+# mounted. Egress is limited to the Ollama endpoint (always) and, when
+# MISTRAL_API_KEY is set in this script's environment, api.mistral.ai:443
+# (resolved on the host and passed as validated IP lists). The key itself is
+# passed through with a bare -e flag so it never appears in argv or logs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +39,11 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --capabilities)
-            printf '{"contract":%s,"egress":["ollama"],"mounts":["scan-ro","overlay-ro"]}\n' "$VERSION"
+            egress='["ollama"]'
+            if [[ -n "${MISTRAL_API_KEY:-}" ]]; then
+                egress='["ollama","mistral"]'
+            fi
+            printf '{"contract":%s,"egress":%s,"mounts":["scan-ro","overlay-ro"]}\n' "$VERSION" "$egress"
             exit 0
             ;;
         --scan-root)
@@ -112,8 +118,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+EGRESS="ollama"
+RUN_ENV_ARGS=(-e AGENTSAFE_EGRESS="$EGRESS")
+if [[ -n "${MISTRAL_API_KEY:-}" ]]; then
+    EGRESS="ollama,mistral"
+    RUN_ENV_ARGS=(-e AGENTSAFE_EGRESS="$EGRESS" -e MISTRAL_API_KEY)
+    MISTRAL_API_IPS="$(getent ahostsv4 api.mistral.ai | awk '{print $1}' | sort -u | paste -sd, -)"
+    MISTRAL_API_IP6S="$(getent ahostsv6 api.mistral.ai 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, - || true)"
+    [[ -n "$MISTRAL_API_IPS" ]] || die "cannot resolve api.mistral.ai while MISTRAL_API_KEY is set"
+    RUN_ENV_ARGS+=(-e "MISTRAL_API_IPS=$MISTRAL_API_IPS")
+    [[ -z "$MISTRAL_API_IP6S" ]] || RUN_ENV_ARGS+=(-e "MISTRAL_API_IP6S=$MISTRAL_API_IP6S")
+fi
+
 DOCKER_ARGS=(
     compose --profile package-scan run --rm -T
+    "${RUN_ENV_ARGS[@]}"
     -v "$SCAN_ROOT:/scan:ro"
     -v "$OVERLAY:/home/claude/.config/opencode:ro"
     -w /scan
