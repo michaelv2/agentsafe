@@ -288,6 +288,16 @@ fi
 mkdir -p -m 700 data/opencode-data
 CONFIG_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-opencode-config.XXXXXX")"
 chmod 700 "$CONFIG_TMP"
+STATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/agentsafe-opencode-state.XXXXXX")"
+chmod 700 "$STATE_TMP"
+mkdir -p "$STATE_TMP/opencode"
+chmod 700 "$STATE_TMP/opencode"
+# Seed TUI/UI preferences (theme, sidebar, timestamps, etc.) from the host without
+# exposing the rest of the host OpenCode state directory.
+if [[ -f "$HOME/.local/state/opencode/kv.json" && ! -L "$HOME/.local/state/opencode/kv.json" ]]; then
+    cp -- "$HOME/.local/state/opencode/kv.json" "$STATE_TMP/opencode/kv.json"
+    chmod 600 "$STATE_TMP/opencode/kv.json"
+fi
 ENV_FILE=""
 RESOLVER_ENV=""
 cleanup_files() {
@@ -299,6 +309,9 @@ cleanup_files() {
     fi
     if [[ -n "$CONFIG_TMP" ]]; then
         rm -rf -- "$CONFIG_TMP"
+    fi
+    if [[ -n "$STATE_TMP" ]]; then
+        rm -rf -- "$STATE_TMP"
     fi
 }
 trap cleanup_files EXIT
@@ -416,7 +429,7 @@ fi
 # Only the named projects are mounted. For writable git repos the whole .git
 # directory stays read-only so host git cannot run agent-written metadata
 # (config, hooks, commondir, index, alternates); edit and commit from the host.
-MOUNTS=(-v "$CONFIG_TMP:/home/claude/.config/opencode:ro")
+MOUNTS=(-v "$CONFIG_TMP:/home/claude/.config/opencode:ro" -v "$STATE_TMP:/home/claude/.local/state:rw")
 for p in "${PROJECTS_RW[@]}"; do
     MOUNTS+=(-v "$ROOT/$p:$WS/$p")
     if [[ -d "$ROOT/$p/.git" ]]; then
